@@ -1,5 +1,3 @@
-//go:build !windows
-
 package kvcache
 
 import (
@@ -7,56 +5,59 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 )
 
-// KVFileBacking backs a KV cache pool with an mmap'd scratch file instead of
-// device memory, wrapping the mapping zero-copy so the GPU addresses the file's
-// pages directly.
+// pageSize is the vm page size used to align zero-copy host allocations.
+// newBufferWithBytesNoCopy requires both the pointer and length to be a
+// multiple of it. 16 KiB on Apple Silicon, 4 KiB on Windows and x86 Linux.
+var pageSize = int64(syscall.Getpagesize())
+
+// alignUp rounds n up to a multiple of the power of two a.
+func alignUp(n, a int64) int64 { return (n + a - 1) &^ (a - 1) }
+
+// KVFileBacking backs a KV cache pool with a shared mapping of a scratch file
+// instead of device memory, handed to the driver as a backend.HostMapper range
+// so the kernels address the file's pages directly.
 //
 // This exists to remove the KV budget as the ceiling on context length. The
 // budget (llm.ResolveContextSlots, default 2 GiB) is what caps context on a
 // small machine: the cache is sized slots * layers * kvHeads * headDim * 2 and
-// must fit alongside the weights. Backed by a file, the resident footprint
-// becomes whatever the OS chooses to keep in the page cache, and the ceiling
-// becomes disk.
+// must fit alongside the weights. Backed by a file, the ceiling becomes disk.
 //
 // It is a CAPACITY mechanism, not a speed one, and on a model that already fits
-// it will be slower: clean pages can be dropped under pressure and re-faulted,
-// and a fault taken by the GPU stalls the dispatch that took it. Enable it when
-// the context you need does not otherwise fit.
+// it will be slower: on unified memory clean pages can be dropped under
+// pressure and re-faulted, and a fault taken by the GPU stalls the dispatch that
+// took it; a discrete GPU registers the mapping (which keeps it resident) and
+// reads and writes it across the bus. Enable it when the context you need does
+// not otherwise fit.
 //
-// Apple Silicon makes this unusually cheap. There is no host/device copy to
-// arrange — the same physical pages are mapped once and read by both — so the
-// whole mechanism is mmap plus AllocNoCopy, the same two calls ColdStore
-// already uses for cold weights.
-//
-// PROT_WRITE, unlike ColdStore's read-only weight mappings: KV is written every
-// token. MAP_SHARED so those writes are backed by the file rather than by
-// copy-on-write anonymous memory, which would defeat the purpose.
+// The mapping is writable and shared, unlike ColdStore's read-only weight
+// mappings: KV is written every token, and those writes have to be backed by
+// the file rather than by copy-on-write anonymous memory, which would defeat
+// the purpose. mapShared and unmapShared are the per-system halves.
 type KVFileBacking struct {
 	file   *os.File
 	region []byte
 	buf    backend.DevicePtr
-	driver backend.GPUDriver
+	mapper backend.HostMapper
 	path   string
 	bytes  int64
-	// fresh is true until the first Zero. A file created by Truncate reads as
-	// zeros already (it is sparse), so zeroing it explicitly would write out
-	// the whole cache — tens of gigabytes at a 128k context — to accomplish
-	// nothing. Only a REUSED backing actually needs clearing.
+	// fresh is true until the first Zero. A file extended by Truncate reads as
+	// zeros already, so zeroing it explicitly would write out the whole cache —
+	// tens of gigabytes at a 128k context — to accomplish nothing. Only a
+	// REUSED backing actually needs clearing.
 	fresh bool
 }
 
 // NewKVFileBacking maps bytes bytes of a file as the KV pool, for a context
-// that does not fit in memory. The driver has to be able to allocate over
-// host memory without copying it; any other driver is an error.
+// that does not fit in memory. The driver has to be a backend.HostMapper; any
+// other driver is an error.
 func NewKVFileBacking(driver backend.GPUDriver, path string, bytes int64) (*KVFileBacking, error) {
-	nc, ok := driver.(noCopyAllocator)
+	hm, ok := driver.(backend.HostMapper)
 	if !ok {
-		return nil, fmt.Errorf("kv file backing: the %T driver cannot map host memory without a copy", driver)
+		return nil, fmt.Errorf("kv file backing: the %T driver cannot map host memory", driver)
 	}
 	if bytes <= 0 {
 		return nil, fmt.Errorf("kv file backing: non-positive size %d", bytes)
@@ -82,21 +83,20 @@ func NewKVFileBacking(driver backend.GPUDriver, path string, bytes int64) (*KVFi
 		_ = os.Remove(path)
 		return nil, fmt.Errorf("kv file backing: truncate %s to %d: %w", path, mapped, err)
 	}
-	m, err := syscall.Mmap(int(f.Fd()), 0, int(mapped),
-		syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	m, err := mapShared(f, mapped)
 	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
-		return nil, fmt.Errorf("kv file backing: mmap %s: %w", path, err)
+		return nil, fmt.Errorf("kv file backing: map %s: %w", path, err)
 	}
-	buf, err := nc.AllocNoCopy(unsafe.Pointer(&m[0]), mapped)
+	buf, err := hm.MapHost(m)
 	if err != nil {
-		_ = syscall.Munmap(m)
+		_ = unmapShared(m)
 		_ = f.Close()
 		_ = os.Remove(path)
 		return nil, fmt.Errorf("kv file backing: wrap %s: %w", path, err)
 	}
-	return &KVFileBacking{file: f, region: m, buf: buf, driver: driver, path: path, bytes: mapped, fresh: true}, nil
+	return &KVFileBacking{file: f, region: m, buf: buf, mapper: hm, path: path, bytes: mapped, fresh: true}, nil
 }
 
 // Buffer is the device buffer over the mapped file, nil for a nil backing.
@@ -134,22 +134,23 @@ func (k *KVFileBacking) Prefetch(off, n int64) {
 		return
 	}
 	end := off + n
-	if end > int64(len(k.region)) {
+	if end > int64(len(k.region)) || end < off {
 		end = int64(len(k.region))
 	}
 	_ = madviseWillNeed(k.region[off:end])
 }
 
-// Close frees the device buffer, unmaps the region and removes the file.
+// Close gives the device view back, unmaps the region and removes the file.
+// The view goes first: the driver must not hold pages that are unmapped.
 func (k *KVFileBacking) Close() {
 	if k == nil {
 		return
 	}
 	if k.buf != nil {
-		_ = k.driverFree()
+		_ = k.unmapDevice()
 	}
 	if len(k.region) > 0 {
-		_ = syscall.Munmap(k.region)
+		_ = unmapShared(k.region)
 		k.region = nil
 	}
 	if k.file != nil {
@@ -159,15 +160,15 @@ func (k *KVFileBacking) Close() {
 	}
 }
 
-// driverFree gives the device buffer back and clears it, so Close is safe to
+// unmapDevice gives the device view back and clears it, so Close is safe to
 // call twice.
-func (k *KVFileBacking) driverFree() error {
+func (k *KVFileBacking) unmapDevice() error {
 	buf := k.buf
 	k.buf = nil
-	if buf == nil || k.driver == nil {
+	if buf == nil || k.mapper == nil {
 		return nil
 	}
-	return k.driver.Free(buf)
+	return k.mapper.UnmapHost(buf)
 }
 
 // AvailableBytesFor is the free space of the file system holding dir, zero

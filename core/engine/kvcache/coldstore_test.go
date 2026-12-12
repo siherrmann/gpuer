@@ -15,32 +15,6 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 )
 
-func TestAlignUp(t *testing.T) {
-	tests := []struct {
-		name string
-		n, a int64
-		want int64
-	}{
-		{"zero stays zero", 0, 16384, 0},
-		{"one rounds up to a page", 1, 16384, 16384},
-		{"an exact multiple is unchanged", 16384, 16384, 16384},
-		{"one past a multiple rounds up", 16385, 16384, 32768},
-		{"works for a 4 KiB page", 4097, 4096, 8192},
-		{"alignment of one is the identity", 12345, 1, 12345},
-		{"large sizes do not overflow", 1<<40 + 1, 1 << 14, 1<<40 + 1<<14},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, alignUp(tc.n, tc.a))
-		})
-	}
-
-	t.Run("the host page size is a power of two", func(t *testing.T) {
-		assert.Positive(t, pageSize)
-		assert.Zero(t, pageSize&(pageSize-1))
-	})
-}
-
 func TestNewColdStoreLazy(t *testing.T) {
 	blobFor := func(layer int) ([]byte, error) {
 		if layer == 0 || layer == 2 {

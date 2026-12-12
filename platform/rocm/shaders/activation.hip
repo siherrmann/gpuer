@@ -38,53 +38,6 @@ struct MgOpRelu      { __device__ __forceinline__ float operator()(float x) cons
 struct MgOpGeglu  { __device__ __forceinline__ float operator()(float g, float u) const { return mg_geglu(g, u); } };
 struct MgOpSwiglu { __device__ __forceinline__ float operator()(float g, float u) const { return mg_swiglu(g, u); } };
 
-// Applies Op to n floats; threads walk groups of 4 elements, then the tail. Scalar accesses keep unaligned offsets safe.
-// in: [n] f32 read; out: [n] f32 write (may alias in); n: element count.
-// Launch: 1D, any grid size, 256 threads per block; id = global thread index, totalThreads = grid width.
-template <typename Op>
-__device__ __forceinline__ void mg_map_vec4_stride_op(
-    const float* in, float* out, int n, unsigned int id, unsigned int totalThreads
-) {
-    Op op;
-    unsigned int numVec4 = (unsigned int)n / 4;
-    for (unsigned int i = id; i < numVec4; i += totalThreads) {
-        unsigned int b = i * 4;
-        float x0 = in[b + 0], x1 = in[b + 1], x2 = in[b + 2], x3 = in[b + 3];
-        out[b + 0] = op(x0);
-        out[b + 1] = op(x1);
-        out[b + 2] = op(x2);
-        out[b + 3] = op(x3);
-    }
-    unsigned int remainderStart = numVec4 * 4;
-    for (unsigned int i = remainderStart + id; i < (unsigned int)n; i += totalThreads) {
-        out[i] = op(in[i]);
-    }
-}
-
-// Applies a binary Op to n float pairs; same traversal as mg_map_vec4_stride_op.
-// gate: [n] f32 read; up: [n] f32 read; out: [n] f32 write; n: element count.
-// Launch: 1D, any grid size, 256 threads per block; id = global thread index, totalThreads = grid width.
-template <typename Op>
-__device__ __forceinline__ void mg_map2_vec4_stride_op(
-    const float* gate, const float* up, float* out, int n, unsigned int id, unsigned int totalThreads
-) {
-    Op op;
-    unsigned int numVec4 = (unsigned int)n / 4;
-    for (unsigned int i = id; i < numVec4; i += totalThreads) {
-        unsigned int b = i * 4;
-        float g0 = gate[b + 0], g1 = gate[b + 1], g2 = gate[b + 2], g3 = gate[b + 3];
-        float u0 = up[b + 0], u1 = up[b + 1], u2 = up[b + 2], u3 = up[b + 3];
-        out[b + 0] = op(g0, u0);
-        out[b + 1] = op(g1, u1);
-        out[b + 2] = op(g2, u2);
-        out[b + 3] = op(g3, u3);
-    }
-    unsigned int remainderStart = numVec4 * 4;
-    for (unsigned int i = remainderStart + id; i < (unsigned int)n; i += totalThreads) {
-        out[i] = op(gate[i], up[i]);
-    }
-}
-
 // Applies Op with one thread per 4 consecutive elements (thread id -> elements 4id..4id+3).
 // in: [n] f32 read; out: [n] f32 write; n: element count.
 // Launch: 1D, at least ceil(n/4) threads, 256 threads per block; id = global thread index.
@@ -107,7 +60,7 @@ __device__ __forceinline__ void mg_map_vec4_once_op(
     }
 }
 
-// Applies Op to n floats with a scalar grid-stride loop (silu, sigmoid).
+// Applies Op to n floats with a scalar grid-stride loop (gelu, gelu_tanh, silu, sigmoid).
 // in: [n] f32 read; out: [n] f32 write (may alias in); n: element count.
 // Launch: 1D, any grid size, 256 threads per block; id = global thread index, totalThreads = grid width.
 template <typename Op>
@@ -117,6 +70,19 @@ __device__ __forceinline__ void mg_map_scalar_stride_op(
     Op op;
     for (unsigned int i = id; i < (unsigned int)n; i += totalThreads) {
         out[i] = op(in[i]);
+    }
+}
+
+// Applies a binary Op to n float pairs with a scalar grid-stride loop (swiglu, geglu).
+// gate: [n] f32 read; up: [n] f32 read; out: [n] f32 write; n: element count.
+// Launch: 1D, any grid size, 256 threads per block; id = global thread index, totalThreads = grid width.
+template <typename Op>
+__device__ __forceinline__ void mg_map2_scalar_stride_op(
+    const float* gate, const float* up, float* out, int n, unsigned int id, unsigned int totalThreads
+) {
+    Op op;
+    for (unsigned int i = id; i < (unsigned int)n; i += totalThreads) {
+        out[i] = op(gate[i], up[i]);
     }
 }
 
@@ -145,15 +111,14 @@ __device__ __forceinline__ void mg_softmax_op(
 
     float sum = 0.0f;
     for (int c = tId; c < cols; c += blockDimX) {
-        float val = expf(in[offset + c] * scale - maxVal);
-        out[offset + c] = val;
-        sum += val;
+        sum += expf(in[offset + c] * scale - maxVal);
     }
     sum = mg_block_reduce_sum(sum);
 
+    // exp is evaluated again instead of stored and re-read: the same values for one write of the row instead of two.
     float invSum = (sum > 0.0f) ? (1.0f / sum) : 0.0f;
     for (int c = tId; c < cols; c += blockDimX) {
-        out[offset + c] *= invSum;
+        out[offset + c] = expf(in[offset + c] * scale - maxVal) * invSum;
     }
 }
 
@@ -185,20 +150,15 @@ __device__ __forceinline__ void mg_softmax_causal_op(
 
     float sum = 0.0f;
     for (int c = tId; c < cols; c += blockDimX) {
-        if (c > last) {
-            out[offset + c] = 0.0f;
-            continue;
-        }
-        float val = expf(in[offset + c] * scale - maxVal);
-        out[offset + c] = val;
-        sum += val;
+        if (c > last) continue;
+        sum += expf(in[offset + c] * scale - maxVal);
     }
     sum = mg_block_reduce_sum(sum);
 
+    // exp is evaluated again instead of stored and re-read, as in mg_softmax_op.
     float invSum = (sum > 0.0f) ? (1.0f / sum) : 0.0f;
     for (int c = tId; c < cols; c += blockDimX) {
-        if (c > last) continue;
-        out[offset + c] *= invSum;
+        out[offset + c] = (c > last) ? 0.0f : expf(in[offset + c] * scale - maxVal) * invSum;
     }
 }
 
@@ -299,7 +259,7 @@ extern "C" __global__ void swiglu_kernel(
     unsigned int n
 ) {
     unsigned int id = blockIdx.x * blockDim.x + threadIdx.x;
-    mg_map2_vec4_stride_op<MgOpSwiglu>(gate, up, out, (int)n, id, gridDim.x * blockDim.x);
+    mg_map2_scalar_stride_op<MgOpSwiglu>(gate, up, out, (int)n, id, gridDim.x * blockDim.x);
 }
 
 // ICB twin of swiglu_kernel. core/engine/compile binds every argument as a device pointer, so scalars are const T* p<Name>.
@@ -312,7 +272,7 @@ extern "C" __global__ void swiglu_icb_kernel(
     const unsigned int* pN
 ) {
     unsigned int id = blockIdx.x * blockDim.x + threadIdx.x;
-    mg_map2_vec4_stride_op<MgOpSwiglu>(gate, up, out, (int)*pN, id, gridDim.x * blockDim.x);
+    mg_map2_scalar_stride_op<MgOpSwiglu>(gate, up, out, (int)*pN, id, gridDim.x * blockDim.x);
 }
 
 // GeGLU over n floats (eager launch): out = up * gelu_tanh(gate).
@@ -325,7 +285,7 @@ extern "C" __global__ void geglu_kernel(
     unsigned int n
 ) {
     unsigned int id = blockIdx.x * blockDim.x + threadIdx.x;
-    mg_map2_vec4_stride_op<MgOpGeglu>(gate, up, out, (int)n, id, gridDim.x * blockDim.x);
+    mg_map2_scalar_stride_op<MgOpGeglu>(gate, up, out, (int)n, id, gridDim.x * blockDim.x);
 }
 
 // ICB twin of geglu_kernel. core/engine/compile binds every argument as a device pointer, so scalars are const T* p<Name>.
@@ -338,7 +298,7 @@ extern "C" __global__ void geglu_icb_kernel(
     const unsigned int* pN
 ) {
     unsigned int id = blockIdx.x * blockDim.x + threadIdx.x;
-    mg_map2_vec4_stride_op<MgOpGeglu>(gate, up, out, (int)*pN, id, gridDim.x * blockDim.x);
+    mg_map2_scalar_stride_op<MgOpGeglu>(gate, up, out, (int)*pN, id, gridDim.x * blockDim.x);
 }
 
 // Exact (erf) GELU over n floats (eager launch).
@@ -350,7 +310,7 @@ extern "C" __global__ void gelu_kernel(
     int n
 ) {
     unsigned int id = blockIdx.x * blockDim.x + threadIdx.x;
-    mg_map_vec4_stride_op<MgOpGeluErf>(in, out, n, id, gridDim.x * blockDim.x);
+    mg_map_scalar_stride_op<MgOpGeluErf>(in, out, n, id, gridDim.x * blockDim.x);
 }
 
 // ICB twin of gelu_kernel. core/engine/compile binds every argument as a device pointer, so scalars are const T* p<Name>.
@@ -362,7 +322,7 @@ extern "C" __global__ void gelu_icb_kernel(
     const int* pN
 ) {
     unsigned int id = blockIdx.x * blockDim.x + threadIdx.x;
-    mg_map_vec4_stride_op<MgOpGeluErf>(in, out, *pN, id, gridDim.x * blockDim.x);
+    mg_map_scalar_stride_op<MgOpGeluErf>(in, out, *pN, id, gridDim.x * blockDim.x);
 }
 
 // Tanh-approximation GELU over n floats (eager launch).
@@ -374,7 +334,7 @@ extern "C" __global__ void gelu_tanh_kernel(
     int n
 ) {
     unsigned int id = blockIdx.x * blockDim.x + threadIdx.x;
-    mg_map_vec4_stride_op<MgOpGeluTanh>(in, out, n, id, gridDim.x * blockDim.x);
+    mg_map_scalar_stride_op<MgOpGeluTanh>(in, out, n, id, gridDim.x * blockDim.x);
 }
 
 // Quick GELU (x * sigmoid(1.702 x)) over n floats (eager launch).

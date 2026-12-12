@@ -54,8 +54,34 @@ extern "C" __global__ void packed_span_hidden_kernel(
     float* o = out + (size_t)s * mid;
     for (int c = threadIdx.x; c < mid; c += blockDim.x) o[c] = fmaxf(a[c] + b[c] + b1[c], 0.f);
 }
+// Dot product of two rows of hd floats. With vec (hd a multiple of 4, both rows 16-byte aligned) it reads float4s, four
+// independent partial sums; otherwise one float at a time, so any head dim works.
+// Per-thread helper of the packed attention kernels, no launch geometry.
+__device__ __forceinline__ float mg_packed_dot(const float* a, const float* b, int hd, bool vec) {
+    if (vec) {
+        const float4* a4 = (const float4*)a;
+        const float4* b4 = (const float4*)b;
+        float4 acc = make_float4(0.f, 0.f, 0.f, 0.f);
+        for (int d = 0; d < hd / 4; d++) {
+            const float4 x = a4[d], y = b4[d];
+            acc.x = fmaf(x.x, y.x, acc.x);
+            acc.y = fmaf(x.y, y.y, acc.y);
+            acc.z = fmaf(x.z, y.z, acc.z);
+            acc.w = fmaf(x.w, y.w, acc.w);
+        }
+        return (acc.x + acc.y) + (acc.z + acc.w);
+    }
+    float acc = 0.f;
+    for (int d = 0; d < hd; d++) acc += a[d] * b[d];
+    return acc;
+}
+
+// Whether a device pointer is 16-byte aligned (float4 loads from it are allowed).
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ bool mg_packed_al16(const float* p) { return (reinterpret_cast<unsigned long long>(p) & 15ull) == 0; }
+
 // Disentangled (DeBERTa) self-attention, wave per query: a block holds four waves = four consecutive query tokens of one head; lane = key for the three dot products (q.k, q.pos_key[b], k.pos_query[b]) over 32-key chunks, softmax by wave shuffles, then lane = output dims for the probability-weighted V sum.
-// Q, K, V, O: [T, hidden] f32 (O write); PK, PQ: [2R, hidden] f32 read (positional projections); tokStart, tokLen: [T] i32 read (sequence start and length of each token); T: tokens; hidden, hd: model width and head dim (multiple of 32, <= 128); R, buckets, maxRel: relative-position span and bucket parameters; maxLen: longest sequence; scale: softmax scale; useC2P, useP2C: enable the positional terms.
+// Q, K, V, O: [T, hidden] f32 (O write); PK, PQ: [2R, hidden] f32 read (positional projections); tokStart, tokLen: [T] i32 read (sequence start and length of each token); T: tokens; hidden, hd: model width and head dim (<= 128); R, buckets, maxRel: relative-position span and bucket parameters; maxLen: longest sequence; scale: softmax scale; useC2P, useP2C: enable the positional terms.
 // Launch: (ceil(T/4), heads) blocks of 128 threads; dynamic shared memory (4*hd + 4*maxLen) floats.
 extern "C" __global__ void packed_deb_attn_wave_kernel(
     const float* Q, const float* K, const float* V, const float* PK, const float* PQ, float* O,
@@ -77,30 +103,19 @@ extern "C" __global__ void packed_deb_attn_wave_kernel(
     }
     __syncthreads();
     const float inv = 1.f / scale;
+    // float4 rows when every row of K, PK and PQ starts 16-byte aligned (uniform over the dispatch).
+    const bool vec = ((hd | hidden) & 3) == 0 && mg_packed_al16(K) && mg_packed_al16(PK) && mg_packed_al16(PQ);
     float mloc = -1e30f;
-    const float4* sq4 = (const float4*)sq;
     for (int j0 = 0; j0 < len; j0 += 32) {
         const int j = j0 + lane;
         if (j < len) {
-            const float4* kj4 = (const float4*)(K + (size_t)(start + j) * hidden + hoff);
-            float qk = 0.f;
-            for (int d = 0; d < hd / 4; d++) { float4 a = sq4[d], b = kj4[d]; qk += a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
-            float s = qk;
+            const float* kj = K + (size_t)(start + j) * hidden + hoff;
+            float s = mg_packed_dot(sq, kj, hd, vec);
             if (useC2P || useP2C) {
                 const int b = mg_packed_rel_bucket(li - j, buckets, maxRel);
                 const int pos = min(max(b + R, 0), 2 * R - 1);
-                if (useC2P) {
-                    const float4* p4 = (const float4*)(PK + (size_t)pos * hidden + hoff);
-                    float c = 0.f;
-                    for (int d = 0; d < hd / 4; d++) { float4 a = sq4[d], bb = p4[d]; c += a.x * bb.x + a.y * bb.y + a.z * bb.z + a.w * bb.w; }
-                    s += c;
-                }
-                if (useP2C) {
-                    const float4* p4 = (const float4*)(PQ + (size_t)pos * hidden + hoff);
-                    float c = 0.f;
-                    for (int d = 0; d < hd / 4; d++) { float4 a = kj4[d], bb = p4[d]; c += a.x * bb.x + a.y * bb.y + a.z * bb.z + a.w * bb.w; }
-                    s += c;
-                }
+                if (useC2P) s += mg_packed_dot(sq, PK + (size_t)pos * hidden + hoff, hd, vec);
+                if (useP2C) s += mg_packed_dot(kj, PQ + (size_t)pos * hidden + hoff, hd, vec);
             }
             s *= inv;
             sp[j] = s;
@@ -113,25 +128,95 @@ extern "C" __global__ void packed_deb_attn_wave_kernel(
     const float l = mg_packed_wave_sum(lloc);
     __syncthreads();
     if (!valid) return;
+    // Round the lane-chunk count up and mask the tail, so a head dim that is not a multiple of 32 (or under 32) is
+    // served too; every other loop here bounds itself by hd.
     float acc[4] = {0.f, 0.f, 0.f, 0.f};
     const float* vb = V + (size_t)start * hidden + hoff + lane;
-    const int nu = hd / 32;
+    const int nu = (hd + 31) / 32;
     int j = 0;
     for (; j + 4 <= len; j += 4) {
         const float p0 = sp[j], p1 = sp[j + 1], p2 = sp[j + 2], p3 = sp[j + 3];
         for (int u = 0; u < nu; u++) {
-            acc[u] += p0 * vb[(size_t)j * hidden + 32 * u] + p1 * vb[(size_t)(j + 1) * hidden + 32 * u]
-                    + p2 * vb[(size_t)(j + 2) * hidden + 32 * u] + p3 * vb[(size_t)(j + 3) * hidden + 32 * u];
+            if (lane + 32 * u < hd) {
+                acc[u] += p0 * vb[(size_t)j * hidden + 32 * u] + p1 * vb[(size_t)(j + 1) * hidden + 32 * u]
+                        + p2 * vb[(size_t)(j + 2) * hidden + 32 * u] + p3 * vb[(size_t)(j + 3) * hidden + 32 * u];
+            }
         }
     }
     for (; j < len; j++) {
         const float p = sp[j];
-        for (int u = 0; u < nu; u++) acc[u] += p * vb[(size_t)j * hidden + 32 * u];
+        for (int u = 0; u < nu; u++) {
+            if (lane + 32 * u < hd) acc[u] += p * vb[(size_t)j * hidden + 32 * u];
+        }
     }
     const float il = 1.f / l;
-    for (int u = 0; u < nu; u++) O[(size_t)i * hidden + hoff + lane + 32 * u] = acc[u] * il;
+    for (int u = 0; u < nu; u++) {
+        if (lane + 32 * u < hd) O[(size_t)i * hidden + hoff + lane + 32 * u] = acc[u] * il;
+    }
 }
 
+
+// One LSTM step's recurrent half for NS sequences: pre[s, r] = gx[s, t, r] + sum_k hhT[k, r] * hs[s, k] for the gate rows
+// r this thread owns (r = tid, tid + bd, ...), k ascending per sequence. NS is a compile-time count so the per-sequence
+// accumulators stay in registers; eight weight loads are issued before their FMAs, and for H % 4 == 0 the hidden
+// states come from shared memory as float4 (a quarter of the loads). The same products are added in the same order on
+// every path.
+// hhT: [H, 4H] f32 read (one direction); g: [totalWords, 4H] f32 read (that direction's input projections); hs: [S, H]
+// shared hidden states; pre: [S, 4H] shared write; wordStart, wordLen, s0, nSeq, H, step, dir: as packed_bilstm_kernel;
+// tid, bd: thread index and count.
+// Per-thread helper of packed_bilstm_kernel, no launch geometry of its own.
+template <int NS>
+__device__ __forceinline__ void mg_bilstm_rows(const float* hhT, const float* g, const float* hs, float* pre,
+    const int* wordStart, const int* wordLen, int s0, int nSeq, int H, int step, int dir, int tid, int bd)
+{
+    const int H4 = 4 * H;
+    const bool vec = (H & 3) == 0;
+    for (int r = tid; r < H4; r += bd) {
+        float acc[NS];
+#pragma unroll
+        for (int s = 0; s < NS; s++) acc[s] = 0.f;
+        const float* wc = hhT + r;
+        int k = 0;
+        if (vec) {
+            for (; k + 8 <= H; k += 8) {
+                float w[8];
+#pragma unroll
+                for (int u = 0; u < 8; u++) w[u] = wc[(size_t)(k + u) * H4];
+#pragma unroll
+                for (int s = 0; s < NS; s++) {
+                    const float4 h0 = *(const float4*)(hs + s * H + k);
+                    const float4 h1 = *(const float4*)(hs + s * H + k + 4);
+                    acc[s] += w[0] * h0.x; acc[s] += w[1] * h0.y; acc[s] += w[2] * h0.z; acc[s] += w[3] * h0.w;
+                    acc[s] += w[4] * h1.x; acc[s] += w[5] * h1.y; acc[s] += w[6] * h1.z; acc[s] += w[7] * h1.w;
+                }
+            }
+        } else {
+            for (; k + 8 <= H; k += 8) {
+                float w[8];
+#pragma unroll
+                for (int u = 0; u < 8; u++) w[u] = wc[(size_t)(k + u) * H4];
+#pragma unroll
+                for (int s = 0; s < NS; s++) {
+#pragma unroll
+                    for (int u = 0; u < 8; u++) acc[s] += w[u] * hs[s * H + k + u];
+                }
+            }
+        }
+        for (; k < H; k++) {
+            const float w = wc[(size_t)k * H4];
+#pragma unroll
+            for (int s = 0; s < NS; s++) acc[s] += w * hs[s * H + k];
+        }
+#pragma unroll
+        for (int s = 0; s < NS; s++) {
+            if (s0 + s < nSeq && step < wordLen[s0 + s]) {
+                const int n = wordLen[s0 + s];
+                const int t = dir ? (n - 1 - step) : step;
+                pre[s * H4 + r] = g[(size_t)(wordStart[s0 + s] + t) * H4 + r] + acc[s];
+            }
+        }
+    }
+}
 
 // Bidirectional-LSTM recurrence for S sequences per block; each step reads W_hh^T once and applies it to all S hidden states. Gate order i,f,g,o.
 // gx: [2][totalWords, 4H] f32 read (input projections incl. biases, from a GEMM before); hhTAll: [2][H, 4H] f32 read; out: [totalWords, outStride] f32 write (direction d writes columns d*H..); wordStart, wordLen: [nSeq] i32 read; nSeq: sequences; H: hidden size; outStride: output row stride; S: sequences per block (<= 8); gxStride: elements between the two directions of gx.
@@ -154,29 +239,15 @@ extern "C" __global__ void packed_bilstm_kernel(
     for (int u = tid; u < S * H; u += bd) { hs[u] = 0.f; cs[u] = 0.f; }
     __syncthreads();
     for (int step = 0; step < nmax; step++) {
-        for (int r = tid; r < H4; r += bd) {
-            float acc[8];
-#pragma unroll
-            for (int s = 0; s < 8; s++) acc[s] = 0.f;
-            for (int k = 0; k < H; k += 4) {
-                const float w0 = hhT[(size_t)k * H4 + r], w1 = hhT[(size_t)(k + 1) * H4 + r];
-                const float w2 = hhT[(size_t)(k + 2) * H4 + r], w3 = hhT[(size_t)(k + 3) * H4 + r];
-#pragma unroll
-                for (int s = 0; s < 8; s++) {
-                    if (s < S) {
-                        const float4 hv = *(const float4*)(hs + s * H + k);
-                        acc[s] += w0 * hv.x + w1 * hv.y + w2 * hv.z + w3 * hv.w;
-                    }
-                }
-            }
-#pragma unroll
-            for (int s = 0; s < 8; s++) {
-                if (s < S && s0 + s < nSeq && step < wordLen[s0 + s]) {
-                    const int n = wordLen[s0 + s];
-                    const int t = dir ? (n - 1 - step) : step;
-                    pre[s * H4 + r] = g[(size_t)(wordStart[s0 + s] + t) * H4 + r] + acc[s];
-                }
-            }
+        switch (S) {
+            case 1: mg_bilstm_rows<1>(hhT, g, hs, pre, wordStart, wordLen, s0, nSeq, H, step, dir, tid, bd); break;
+            case 2: mg_bilstm_rows<2>(hhT, g, hs, pre, wordStart, wordLen, s0, nSeq, H, step, dir, tid, bd); break;
+            case 3: mg_bilstm_rows<3>(hhT, g, hs, pre, wordStart, wordLen, s0, nSeq, H, step, dir, tid, bd); break;
+            case 4: mg_bilstm_rows<4>(hhT, g, hs, pre, wordStart, wordLen, s0, nSeq, H, step, dir, tid, bd); break;
+            case 5: mg_bilstm_rows<5>(hhT, g, hs, pre, wordStart, wordLen, s0, nSeq, H, step, dir, tid, bd); break;
+            case 6: mg_bilstm_rows<6>(hhT, g, hs, pre, wordStart, wordLen, s0, nSeq, H, step, dir, tid, bd); break;
+            case 7: mg_bilstm_rows<7>(hhT, g, hs, pre, wordStart, wordLen, s0, nSeq, H, step, dir, tid, bd); break;
+            default: mg_bilstm_rows<8>(hhT, g, hs, pre, wordStart, wordLen, s0, nSeq, H, step, dir, tid, bd); break;
         }
         __syncthreads();
         for (int idx = tid; idx < S * H; idx += bd) {

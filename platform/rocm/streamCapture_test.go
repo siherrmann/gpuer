@@ -44,6 +44,49 @@ func TestDriver_CaptureStream(t *testing.T) {
 	})
 }
 
+func TestDriver_CapturedDispatches(t *testing.T) {
+	s := RocmStream{handle: 7}
+	t.Run("outside a capture it is 0", func(t *testing.T) {
+		var calls []string
+		fakeGraphAPI(t, &calls)
+		assert.Equal(t, 0, NewDriver().CapturedDispatches())
+	})
+	t.Run("during a capture it is the node count of the graph the stream records into", func(t *testing.T) {
+		var calls []string
+		fakeGraphAPI(t, &calls)
+		nodes := uintptr(0)
+		var asked []uintptr
+		HipStreamGetCaptureInfo = func(st uintptr, status *int32, id *uint64, g *uintptr, deps *uintptr, n *uintptr) int {
+			asked = append(asked, st)
+			*g = 0x11
+			return 0
+		}
+		HipGraphGetNodes = func(g uintptr, ns *uintptr, n *uintptr) int { *n = nodes; return 0 }
+		d := NewDriver()
+		var during []int
+		_, err := d.CaptureStream(s, func() error {
+			during = append(during, d.CapturedDispatches())
+			nodes = 3
+			during = append(during, d.CapturedDispatches())
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []int{0, 3}, during)
+		assert.Equal(t, []uintptr{7, 7}, asked)
+		assert.Equal(t, 0, d.CapturedDispatches(), "the capture has ended")
+	})
+	t.Run("a failing query counts nothing", func(t *testing.T) {
+		var calls []string
+		fakeGraphAPI(t, &calls)
+		HipGraphGetNodes = func(g uintptr, ns *uintptr, n *uintptr) int { *n = 5; return 1 }
+		d := NewDriver()
+		var got int
+		_, err := d.CaptureStream(s, func() error { got = d.CapturedDispatches(); return nil })
+		require.NoError(t, err)
+		assert.Equal(t, 0, got)
+	})
+}
+
 func TestCapturedGraph_Launch(t *testing.T) {
 	t.Run("launches the instantiated exec on the stream", func(t *testing.T) {
 		f := newFakeHip()

@@ -81,6 +81,7 @@ func TestKVCache(t *testing.T) {
 
 				dState := h.AllocDevice(t, 16)
 				defer h.Driver.Free(dState)
+				require.NoError(t, h.Driver.MemcpyH2D(dState, make([]byte, 16)))
 
 				vCacheFloatOffset := c.logicalByteBase / 4
 				kb := gprogram.NewProgramBuilder()

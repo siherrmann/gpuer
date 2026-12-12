@@ -60,6 +60,60 @@ __device__ __forceinline__ float mgt_dq1(const unsigned char* in, int quantType,
     return ((const float*)in)[id];
 }
 
+// Eight consecutive weights e0 .. e0 + 7 (e0 % 8 == 0) as f32 into v: the K-quant and Q8_0 formats decode their shared block scale
+// once (the eight share one 32-weight sub-block, one 16-weight scale group in Q6_K), the others go element by element. Same
+// arithmetic per element as mgt_dq1.
+// in: quantised tensor bytes read; quantType: see mgt_dq1; e0: first element; v: [8] f32 write.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ void mgt_dq8(const unsigned char* in, int quantType, long long e0, float* v) {
+    if (quantType == 12 || quantType == 13) { // Q4_K, Q5_K
+        const bool q5 = quantType == 13;
+        const unsigned char* sb = in + (size_t)(e0 / 256) * (q5 ? 176 : 144);
+        const int e = (int)(e0 % 256), b = e / 32, l = e % 32;
+        const float d = mg_half_to_float((unsigned short)sb[0] | ((unsigned short)sb[1] << 8));
+        const float dmin = mg_half_to_float((unsigned short)sb[2] | ((unsigned short)sb[3] << 8));
+        const unsigned char* sc = sb + 4;
+        float s, m;
+        if (b < 4) {
+            s = d * (float)(sc[b] & 0x3F);
+            m = dmin * (float)(sc[4 + b] & 0x3F);
+        } else {
+            const int j = b - 4;
+            s = d * (float)((sc[8 + j] & 0x0F) | ((sc[j] >> 2) & 0x30));
+            m = dmin * (float)((sc[8 + j] >> 4) | ((sc[4 + j] >> 2) & 0x30));
+        }
+        const unsigned char* qs = sb + (q5 ? 48 : 16) + (b / 2) * 32 + l;
+        const unsigned char* qh = sb + 16 + l;
+        const int sh = (b % 2) * 4;
+#pragma unroll
+        for (int t = 0; t < 8; t++) {
+            int q = (qs[t] >> sh) & 0x0F;
+            if (q5) q |= ((qh[t] >> b) & 1) << 4;
+            v[t] = (float)q * s - m;
+        }
+    } else if (quantType == 14) { // Q6_K
+        const unsigned char* sb = in + (size_t)(e0 / 256) * 210;
+        const int e = (int)(e0 % 256);
+        const int n = (e / 128) * 128, rem = e % 128, g = rem / 32, l = rem % 32;
+        const unsigned char* ql = sb + n / 2 + l + (g & 1) * 32;
+        const unsigned char* qh = sb + 128 + n / 4 + l;
+        const float ds = mg_half_to_float((unsigned short)sb[208] | ((unsigned short)sb[209] << 8)) *
+                         (float)((const signed char*)(sb + 192))[n / 16 + l / 16 + 2 * g];
+        const int lsh = (g >> 1) * 4, hsh = 2 * g;
+#pragma unroll
+        for (int t = 0; t < 8; t++) v[t] = ds * (float)((int)(((ql[t] >> lsh) & 0x0F) | (((qh[t] >> hsh) & 3) << 4)) - 32);
+    } else if (quantType == 1) { // Q8_0
+        const unsigned char* b = in + (size_t)(e0 / 32) * 34;
+        const signed char* q = (const signed char*)(b + 2) + e0 % 32;
+        const float d = mg_half_to_float(*reinterpret_cast<const unsigned short*>(b));
+#pragma unroll
+        for (int t = 0; t < 8; t++) v[t] = (float)q[t] * d;
+    } else {
+#pragma unroll
+        for (int t = 0; t < 8; t++) v[t] = mgt_dq1(in, quantType, e0 + t);
+    }
+}
+
 // One-pass dequantisation straight to bf16 (no f32 intermediate): element e of the row-major [n / cols, cols] weight goes to
 // out[(e / cols) * ldd + e % cols] (ldd >= cols leaves room for padding or appended columns). Every thread decodes 8 consecutive elements;
 // when they lie in one row at a 16-byte aligned destination they are written as one vector (every quantised layout: blocks are multiples
@@ -73,8 +127,11 @@ extern "C" __global__ void dequantize_to_bf16_kernel(const void* __restrict__ in
         int col = (int)(e0 - row * cols);
         const size_t o = (size_t)row * ldd + (size_t)col;
         if (e0 + 8 <= n && col + 8 <= cols && (o & 7) == 0) {
+            float f[8];
+            mgt_dq8((const unsigned char*)in, quantType, e0, f);
             unsigned short h[8];
-            for (int t = 0; t < 8; t++) h[t] = mgt_bf16(mgt_dq1((const unsigned char*)in, quantType, e0 + t));
+#pragma unroll
+            for (int t = 0; t < 8; t++) h[t] = mgt_bf16(f[t]);
             uint4 v;
             v.x = (unsigned)h[0] | ((unsigned)h[1] << 16);
             v.y = (unsigned)h[2] | ((unsigned)h[3] << 16);

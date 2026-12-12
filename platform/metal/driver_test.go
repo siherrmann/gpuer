@@ -541,6 +541,41 @@ func TestDriver_AllocNoCopy(t *testing.T) {
 	})
 }
 
+func TestDriver_MapHost(t *testing.T) {
+	t.Run("an empty range is an error", func(t *testing.T) {
+		_, err := newTestDriver(t).MapHost(nil)
+		assert.ErrorContains(t, err, "empty host range")
+	})
+
+	t.Run("a page aligned range is read through the device pointer", func(t *testing.T) {
+		d := newTestDriver(t)
+		mem, err := syscall.Mmap(-1, 0, 65536, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_SHARED)
+		require.NoError(t, err)
+		defer syscall.Munmap(mem)
+		mem[0] = 0x5A
+		ptr, err := d.MapHost(mem)
+		require.NoError(t, err)
+		defer d.UnmapHost(ptr)
+		assert.Equal(t, int64(len(mem)), ptr.Size())
+		got := make([]byte, 1)
+		require.NoError(t, d.MemcpyD2H(got, ptr))
+		assert.Equal(t, byte(0x5A), got[0])
+	})
+}
+
+func TestDriver_UnmapHost(t *testing.T) {
+	t.Run("releases a mapped range and ignores nil", func(t *testing.T) {
+		d := newTestDriver(t)
+		mem, err := syscall.Mmap(-1, 0, 65536, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_SHARED)
+		require.NoError(t, err)
+		defer syscall.Munmap(mem)
+		ptr, err := d.MapHost(mem)
+		require.NoError(t, err)
+		assert.NoError(t, d.UnmapHost(ptr))
+		assert.NoError(t, d.UnmapHost(nil))
+	})
+}
+
 func TestDriver_Free(t *testing.T) {
 	t.Run("nil and zero pointers are ignored", func(t *testing.T) {
 		d := NewDriver()

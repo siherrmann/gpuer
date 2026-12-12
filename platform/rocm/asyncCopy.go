@@ -177,6 +177,57 @@ func (d *Driver) HostDevicePtr(b []byte) (backend.DevicePtr, bool) {
 	return RocmDevicePtr{addr: va, size: int64(len(b))}, true
 }
 
+var _ backend.HostMapper = (*Driver)(nil)
+
+// MapHost registers host as mapped (hipHostRegister portable|mapped) and returns the device address kernels use to
+// read and write it in place over the bus. The range stays registered until UnmapHost.
+func (d *Driver) MapHost(host []byte) (backend.DevicePtr, error) {
+	const hipHostRegisterPortable, hipHostRegisterMapped = 1, 2
+	if len(host) == 0 {
+		return nil, fmt.Errorf("MapHost: empty host range")
+	}
+	if HipHostRegister == nil || HipHostUnregister == nil || HipHostGetDevicePointer == nil {
+		return nil, fmt.Errorf("MapHost: hipHostRegister unavailable")
+	}
+	defer d.ensureCurrent()()
+	p := unsafe.Pointer(&host[0])
+	if res := HipHostRegister(p, uintptr(len(host)), hipHostRegisterPortable|hipHostRegisterMapped); res != 0 {
+		return nil, fmt.Errorf("MapHost: hipHostRegister(%d MB) failed: code %d", len(host)>>20, res)
+	}
+	var va uintptr
+	if res := HipHostGetDevicePointer(&va, p, 0); res != 0 || va == 0 {
+		HipHostUnregister(p)
+		return nil, fmt.Errorf("MapHost: hipHostGetDevicePointer failed: code %d", res)
+	}
+	d.modMu.Lock()
+	if d.mappedHost == nil {
+		d.mappedHost = map[uintptr]unsafe.Pointer{}
+	}
+	d.mappedHost[va] = p
+	d.modMu.Unlock()
+	return RocmDevicePtr{addr: va, size: int64(len(host))}, nil
+}
+
+// UnmapHost unregisters a range from MapHost. Unknown pointers are an error, so a device allocation is never
+// mistaken for a mapped host range.
+func (d *Driver) UnmapHost(dev backend.DevicePtr) error {
+	if dev == nil {
+		return nil
+	}
+	d.modMu.Lock()
+	p, ok := d.mappedHost[dev.Uintptr()]
+	delete(d.mappedHost, dev.Uintptr())
+	d.modMu.Unlock()
+	if !ok {
+		return fmt.Errorf("UnmapHost: %#x was not mapped by MapHost", dev.Uintptr())
+	}
+	defer d.ensureCurrent()()
+	if res := HipHostUnregister(p); res != 0 {
+		return fmt.Errorf("UnmapHost: hipHostUnregister failed: code %d", res)
+	}
+	return nil
+}
+
 var _ backend.PinnedAllocator = (*Driver)(nil)
 
 // AllocPinned allocates pinned host memory with hipHostMalloc (portable|mapped) and returns it together with the

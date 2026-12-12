@@ -186,15 +186,54 @@ extern "C" __global__ void bias_add_rows_kernel(float* y, const float* b, int ro
     MGT_GRID_STRIDE(i, (size_t)rows * cols) y[i] += b[i % cols];
 }
 
+// Column sums (weight and bias gradients, out[j] += sum over rows): the launch gives one thread per column, ceil(cols / 256) blocks
+// of 256. When a block has fewer columns than threads (a head-sized norm weight: one block, half of it idle) the spare threads take
+// a contiguous slice of a column's rows, and the partial sums are added in slice order (fixed, reproducible).
+// j: column; lo, hi: the rows [lo, hi) of this thread; slice, split: its slice and the slice count; active: thread has a column.
+struct MgtColSplit {
+    int j, lo, hi, slice, split;
+    bool active;
+};
+
+// Column split of thread tid of block bx (blockDim bdim) over a [rows, cols] matrix.
+// Per-thread helper of the block's column sum, no launch geometry of its own.
+__device__ __forceinline__ MgtColSplit mgt_colsplit(int rows, int cols, unsigned bx, unsigned tid, unsigned bdim) {
+    const int c0 = (int)(bx * bdim), ncols = max(1, min((int)bdim, cols - c0));
+    MgtColSplit cs;
+    cs.split = (int)bdim / ncols;
+    cs.j = c0 + (int)tid % ncols;
+    cs.slice = (int)tid / ncols;
+    cs.active = cs.slice < cs.split && cs.j < cols;
+    const int per = (rows + cs.split - 1) / cs.split;
+    cs.lo = min(rows, cs.slice * per);
+    cs.hi = min(rows, cs.lo + per);
+    return cs;
+}
+
+// Adds the partial sums s of the threads sharing a column into out[j], slice 0 first. part: blockDim floats of shared memory.
+// Block helper (all threads of the block must call it), no launch geometry of its own.
+__device__ __forceinline__ void mgt_colsplit_add(MgtColSplit cs, float s, float* part, unsigned tid, int cols, unsigned bx, unsigned bdim, float* out) {
+    part[tid] = s;
+    __syncthreads();
+    if (!cs.active || cs.slice != 0) return;
+    const int ncols = max(1, min((int)bdim, cols - (int)(bx * bdim)));
+    float t = part[tid];
+    for (int k = 1; k < cs.split; k++) t += part[k * ncols + (int)tid];
+    out[cs.j] += t;
+}
+
 // Bias gradient: g[c] += sum_r dy[r, c] (accumulates into g).
 // dy: [rows, cols] f32 read; g: [cols] f32 read-modify-write; rows: row count; cols: row width.
-// Launch: ceil(cols / 256) blocks, 256 threads per block; one thread per column.
+// Launch: ceil(cols / 256) blocks, 256 threads per block; one thread per column, spare threads split a column's rows (mgt_colsplit).
 extern "C" __global__ void colsum_acc_kernel(const float* dy, float* g, int rows, int cols) {
-    int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= cols) return;
+    __shared__ float part[256];
+    const MgtColSplit cs = mgt_colsplit(rows, cols, blockIdx.x, threadIdx.x, blockDim.x);
     float s = 0.0f;
-    for (int r = 0; r < rows; r++) s += dy[(size_t)r * cols + c];
-    g[c] += s;
+    if (cs.active) {
+#pragma unroll 8
+        for (int r = cs.lo; r < cs.hi; r++) s += dy[(size_t)r * cols + cs.j];
+    }
+    mgt_colsplit_add(cs, s, part, threadIdx.x, cols, blockIdx.x, blockDim.x, g);
 }
 
 // Places a column block into a wider matrix: dst[r, dstOff + c] = src[r, c].

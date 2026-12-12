@@ -1226,7 +1226,7 @@ func TestMathEngineBase_SwiGLU(t *testing.T) {
 			call: func(e *MathEngineBase, ctx backend.DriverContext, p []backend.DevicePtr) error {
 				return e.SwiGLU(ctx, p[0], p[1], p[2], 4000)
 			},
-			grid: [3]int{4, 1, 1}, block: [3]int{256, 1, 1}, nargs: 4,
+			grid: [3]int{16, 1, 1}, block: [3]int{256, 1, 1}, nargs: 4,
 			extra: func(t *testing.T, l launch) {
 				t.Run("the scalar arguments", func(t *testing.T) { assert.Equal(t, int32(4000), l.args[3]) })
 			},
@@ -1241,7 +1241,7 @@ func TestMathEngineBase_GeGLU(t *testing.T) {
 			call: func(e *MathEngineBase, ctx backend.DriverContext, p []backend.DevicePtr) error {
 				return e.GeGLU(ctx, p[0], p[1], p[2], 4000)
 			},
-			grid: [3]int{4, 1, 1}, block: [3]int{256, 1, 1}, nargs: 4,
+			grid: [3]int{16, 1, 1}, block: [3]int{256, 1, 1}, nargs: 4,
 			extra: func(t *testing.T, l launch) {
 				t.Run("the scalar arguments", func(t *testing.T) { assert.Equal(t, int32(4000), l.args[3]) })
 			},
@@ -1257,13 +1257,13 @@ func TestMathEngineBase_ResidualAdd(t *testing.T) {
 }
 
 func TestMathEngineBase_GELU(t *testing.T) {
-	runOpTests(t, vec4Spec("gelu_kernel", func(e *MathEngineBase, ctx backend.DriverContext, in, out backend.DevicePtr, n int) error {
+	runOpTests(t, scalarSpec("gelu_kernel", func(e *MathEngineBase, ctx backend.DriverContext, in, out backend.DevicePtr, n int) error {
 		return e.GELU(ctx, in, out, n)
 	}))
 }
 
 func TestMathEngineBase_GELUTanh(t *testing.T) {
-	runOpTests(t, vec4Spec("gelu_tanh_kernel", func(e *MathEngineBase, ctx backend.DriverContext, in, out backend.DevicePtr, n int) error {
+	runOpTests(t, scalarSpec("gelu_tanh_kernel", func(e *MathEngineBase, ctx backend.DriverContext, in, out backend.DevicePtr, n int) error {
 		return e.GELUTanh(ctx, in, out, n)
 	}))
 }
@@ -1351,15 +1351,24 @@ func TestMathEngineBase_Conv2D(t *testing.T) {
 		call: func(e *MathEngineBase, ctx backend.DriverContext, p []backend.DevicePtr) error {
 			return e.Conv2D(ctx, p[0], p[1], p[2], p[3], 2, 3, 4, 32, 32, 3, 3, 1, 1, 1, 1)
 		},
-		grid: [3]int{2, 2, 8}, block: [3]int{16, 16, 1}, nargs: 15,
+		// 32x32 outputs -> 4x4 tiles of 8; 2 batch items x 1 tile of 8 channels -> 1 block of 4
+		grid: [3]int{4, 4, 1}, block: [3]int{8, 8, 4}, nargs: 15,
 	})
 
 	t.Run("output extent follows stride and padding", func(t *testing.T) {
 		l := launchOnce(t, []string{"conv2d_kernel"}, func(e *MathEngineBase, ctx backend.DriverContext, p []backend.DevicePtr) error {
 			return e.Conv2D(ctx, p[0], p[1], p[2], p[3], 1, 1, 3, 64, 64, 3, 3, 2, 2, 0, 0)
 		})
-		// outW = outH = (64-3)/2+1 = 31 -> 2 tiles of 16
-		assert.Equal(t, [3]int{2, 2, 3}, l.grid)
+		// outW = outH = (64-3)/2+1 = 31 -> 4 tiles of 8
+		assert.Equal(t, [3]int{4, 4, 1}, l.grid)
+	})
+	t.Run("output channels are tiled by 8 and the tiles grouped by 4 per block", func(t *testing.T) {
+		l := launchOnce(t, []string{"conv2d_kernel"}, func(e *MathEngineBase, ctx backend.DriverContext, p []backend.DevicePtr) error {
+			return e.Conv2D(ctx, p[0], p[1], p[2], p[3], 3, 4, 33, 8, 8, 3, 3, 1, 1, 1, 1)
+		})
+		// 33 channels -> 5 tiles; 3 batch items -> 15 tiles -> 4 blocks of 4
+		assert.Equal(t, [3]int{1, 1, 4}, l.grid)
+		assert.Equal(t, [3]int{8, 8, 4}, l.block)
 	})
 }
 

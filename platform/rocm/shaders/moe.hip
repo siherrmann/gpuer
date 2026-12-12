@@ -63,8 +63,10 @@ __device__ __forceinline__ void mg_moe_route_op(
             for (int j = 0; j < 8; ++j) sum += expf(sc[j] - mx);
             for (int off = MG_MOE_GROUP / 2; off > 0; off >>= 1) sum += __shfl_xor(sum, off, MG_MOE_GROUP);
         }
-        float selV[16];
-        int selE[16];
+        // Lane k keeps slot k's expert and score, so the topK slots are written by topK lanes at once rather than
+        // one after another by lane 0 (each write waits on its pair-list atomic).
+        float myV = 0.0f;
+        int myE = 0;
         float total = 0.0f;
         for (unsigned k = 0; k < topK; ++k) {
             float bv = sc[0];
@@ -80,8 +82,7 @@ __device__ __forceinline__ void mg_moe_route_op(
             }
             const float raw = bias ? logits[(size_t)t * nExperts + (unsigned)be] : bv;
             const float score = (flags & 1u) ? 1.0f / (1.0f + expf(-raw)) : expf(bv - mx) / sum;
-            selV[k] = score;
-            selE[k] = be;
+            if (lane == k) { myV = score; myE = be; }
             total += score;
             if ((unsigned)be % MG_MOE_GROUP == lane) {
                 // knock the winner out of its owner lane's candidates
@@ -90,16 +91,13 @@ __device__ __forceinline__ void mg_moe_route_op(
             }
         }
         const float norm = (flags & 2u) ? (1.0f / total) : 1.0f;
-        if (lane == 0) {
-            for (unsigned k = 0; k < topK; ++k) {
-                const int e = selE[k];
-                const int pos = atomicAdd(&sCnt[e], 1);
-                const int pair = (int)(t * topK + k);
-                pairs[(size_t)e * nTok + pos] = pair;
-                ids[pair] = e;
-                wts[pair] = selV[k] * norm * scale;
-                if (usage) atomicAdd(&usage[e], 1u);
-            }
+        if (lane < topK) {
+            const int pos = atomicAdd(&sCnt[myE], 1);
+            const int pair = (int)(t * topK + lane);
+            pairs[(size_t)myE * nTok + pos] = pair;
+            ids[pair] = myE;
+            wts[pair] = myV * norm * scale;
+            if (usage) atomicAdd(&usage[myE], 1u);
         }
     }
     __syncthreads();
@@ -167,35 +165,103 @@ extern "C" __global__ void moe_route_bias_icb_kernel(
 
 // Tokens covered per router-logits block.
 #define MG_MOE_RL_TOK 16
-// Exact fp32 router logits out[t,e] = sum_k w[e,k] * x[t,k] (the tiled GEMM multiplies in fp16 and flips near-tied experts between prefill and decode). Each 32-lane group handles one expert for 16 tokens, reusing every weight float4 for all 16.
+
+// mg_moe_rl_dot4 is a lane's share of one k-step of a router logit; every path of mg_moe_router_logits_op sums it in the
+// same order, so a token's logits do not depend on its tile.
+__device__ __forceinline__ float mg_moe_rl_dot4(float4 w, float4 x) {
+    return w.x * x.x + w.y * x.y + w.z * x.z + w.w * x.w;
+}
+
+// Router logits of one full 16-token tile with NSG 32-lane groups: group s takes all NSG experts of the block for tokens
+// t0 + s * 16 / NSG .. + 16 / NSG, so a weight float4 serves 16 / NSG tokens and an activation float4 NSG experts (one
+// expert per group re-read every activation for each expert: 17 loads per 16 dot products).
+// x, w, out, K, nExperts: as mg_moe_router_logits_op; e0: first expert of the block; t0: first token; s, lane: group and lane.
+// Launch: called by every 32-lane group of a moe_router_logits_kernel block of NSG groups.
+template <int NSG>
+__device__ __forceinline__ void mg_moe_router_logits_tile(
+    const float* x, const float* w, float* out, unsigned K, unsigned nExperts, unsigned e0, unsigned t0, unsigned s, unsigned lane
+) {
+    constexpr int TPS = MG_MOE_RL_TOK / NSG;
+    float acc[NSG][TPS];
+    const float* wr[NSG];
+    const float* xr[TPS];
+#pragma unroll
+    for (int j = 0; j < NSG; ++j) {
+        wr[j] = w + (size_t)min(e0 + (unsigned)j, nExperts - 1u) * K;
+#pragma unroll
+        for (int i = 0; i < TPS; ++i) acc[j][i] = 0.0f;
+    }
+#pragma unroll
+    for (int i = 0; i < TPS; ++i) xr[i] = x + (size_t)(t0 + s * (unsigned)TPS + (unsigned)i) * K;
+    for (unsigned k = lane * 4u; k < K; k += MG_MOE_GROUP * 4u) {
+        float4 xv[TPS];
+#pragma unroll
+        for (int i = 0; i < TPS; ++i) xv[i] = *(const float4*)(xr[i] + k);
+#pragma unroll
+        for (int j = 0; j < NSG; ++j) {
+            const float4 wv = *(const float4*)(wr[j] + k);
+#pragma unroll
+            for (int i = 0; i < TPS; ++i) acc[j][i] += mg_moe_rl_dot4(wv, xv[i]);
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < NSG; ++j) {
+#pragma unroll
+        for (int i = 0; i < TPS; ++i) {
+            const float v = mg_kq_sum32(acc[j][i]);
+            if (lane == 0 && e0 + (unsigned)j < nExperts) out[(size_t)(t0 + s * (unsigned)TPS + (unsigned)i) * nExperts + e0 + (unsigned)j] = v;
+        }
+    }
+}
+
+// Exact fp32 router logits out[t,e] = sum_k w[e,k] * x[t,k] (the tiled GEMM multiplies in fp16 and flips near-tied
+// experts between prefill and decode). A block of blockDim.x / 32 groups covers as many experts and 16 tokens: a full
+// tile with 4 or 8 groups through mg_moe_router_logits_tile, otherwise (the last tile, a decode step) one group per
+// expert over the tile's tokens.
 // x: [nTok, K] f32 read; w: [nExperts, K] f32 read; out: [nTok, nExperts] f32 write; nTok: token count; K: hidden width; nExperts: expert count.
 // Launch: 2D, (ceil(nExperts / (blockDim.x / 32)), ceil(nTok / 16)), one expert per 32-lane group of the block.
 __device__ __forceinline__ void mg_moe_router_logits_op(
     const float* x, const float* w, float* out, unsigned nTok, unsigned K, unsigned nExperts
 ) {
     const unsigned lane = threadIdx.x % MG_MOE_GROUP;
-    const unsigned e = blockIdx.x * (blockDim.x / MG_MOE_GROUP) + threadIdx.x / MG_MOE_GROUP;
+    const unsigned grp = threadIdx.x / MG_MOE_GROUP;
+    const unsigned nGrp = blockDim.x / MG_MOE_GROUP;
+    const unsigned e0 = blockIdx.x * nGrp;
     const unsigned t0 = blockIdx.y * MG_MOE_RL_TOK;
-    if (e >= nExperts) return;
+    if (t0 + MG_MOE_RL_TOK <= nTok && e0 < nExperts) {
+        if (nGrp == 4u) { mg_moe_router_logits_tile<4>(x, w, out, K, nExperts, e0, t0, grp, lane); return; }
+        if (nGrp == 8u) { mg_moe_router_logits_tile<8>(x, w, out, K, nExperts, e0, t0, grp, lane); return; }
+    }
+    const unsigned e = e0 + grp;
+    if (e >= nExperts) return; // uniform per group
+    const unsigned nt = min(nTok - t0, (unsigned)MG_MOE_RL_TOK);
+    const float* wr = w + (size_t)e * K;
+    if (nt == 1u) {
+        // a decode step: the loads of four k-steps in flight instead of one
+        float acc = 0.0f;
+        const float* xr = x + (size_t)t0 * K;
+#pragma unroll 4
+        for (unsigned k = lane * 4u; k < K; k += MG_MOE_GROUP * 4u) {
+            acc += mg_moe_rl_dot4(*(const float4*)(wr + k), *(const float4*)(xr + k));
+        }
+        const float v = mg_kq_sum32(acc);
+        if (lane == 0) out[(size_t)t0 * nExperts + e] = v;
+        return;
+    }
     float acc[MG_MOE_RL_TOK];
 #pragma unroll
     for (int i = 0; i < MG_MOE_RL_TOK; ++i) acc[i] = 0.0f;
-    const float* wr = w + (size_t)e * K;
     for (unsigned k = lane * 4u; k < K; k += MG_MOE_GROUP * 4u) {
         const float4 wv = *(const float4*)(wr + k);
 #pragma unroll
         for (int i = 0; i < MG_MOE_RL_TOK; ++i) {
             const unsigned t = t0 + (unsigned)i;
-            if (t < nTok) {
-                const float4 xv = *(const float4*)(x + (size_t)t * K + k);
-                acc[i] += wv.x * xv.x + wv.y * xv.y + wv.z * xv.z + wv.w * xv.w;
-            }
+            if (t < nTok) acc[i] += mg_moe_rl_dot4(wv, *(const float4*)(x + (size_t)t * K + k));
         }
     }
 #pragma unroll
     for (int i = 0; i < MG_MOE_RL_TOK; ++i) {
-        float v = acc[i];
-        for (int off = MG_MOE_GROUP / 2; off > 0; off >>= 1) v += __shfl_xor(v, off, MG_MOE_GROUP);
+        const float v = mg_kq_sum32(acc[i]);
         if (lane == 0 && t0 + (unsigned)i < nTok) out[(size_t)(t0 + i) * nExperts + e] = v;
     }
 }
@@ -405,58 +471,77 @@ __constant__ float mg_t3_2_grid[256] = {
     0.176776692f, 0.180647597f, 0.184603274f, 0.188645557f, 0.192776352f, 0.196997613f, 0.20131129f, 0.205719441f,
 };
 
-// Digit n (0 most significant) of a byte holding trits as ceil(256 q / 3^m).
-// b: the byte; n: digit index 0..4.
+// The five trits of a T3_2 code byte b, which holds them as ceil(256 q / 3^5): digit n (0 most significant),
+// ((b * 3^n) & 255) * 3 >> 8, in bits 2n..2n+1. Constant multipliers, so no runtime-indexed 3^n array (scratch memory) and
+// no table read per byte (a divergent load per lane).
+// b: the code byte.
 // Per-thread helper, no launch geometry.
-__device__ __forceinline__ int mg_trit_digit(unsigned b, int n) {
-    const unsigned pw[5] = {1u, 3u, 9u, 27u, 81u};
-    return (int)((((b * pw[n]) & 0xFFu) * 3u) >> 8);
+__device__ __forceinline__ unsigned mg_t3_2_trits(unsigned b) {
+    return ((((b * 1u) & 0xFFu) * 3u) >> 8) | (((((b * 3u) & 0xFFu) * 3u) >> 8) << 2) |
+           (((((b * 9u) & 0xFFu) * 3u) >> 8) << 4) | (((((b * 27u) & 0xFFu) * 3u) >> 8) << 6) |
+           (((((b * 81u) & 0xFFu) * 3u) >> 8) << 8);
 }
 
 // T3_2 GEMV traits for mg_moe_chunk_op: a 512-weight block of four 128-weight sub-blocks; lane il decodes chunk il % 4 of
-// sub-block il / 4 (32 weights).
+// sub-block il / 4 (32 weights). Weight 4i + l of a chunk is digit i of qs[4c + l] for i < 5, weights 20..23 and 28 are
+// the digits of qs[16 + 2c], 24..27 and 29 those of qs[17 + 2c], 30 and 31 digits 2(c % 2) and 2(c % 2) + 1 of the qh
+// byte. frag packs the chunk's trits byte by byte (mg_t3_2_trits) once per block, reused by every pair of a chunk;
+// stage puts the activations in the same byte order and keeps their sum, so the dot is sum(t * y) - sum(y).
 // Per-thread helpers, no launch geometry.
 struct mg_gemv_t3_2 {
     static constexpr int ELEMS = 512;
     static constexpr int BYTES = 108;
     static constexpr int LANES = 16;
-    struct Stage { float y[32]; };
+    struct Stage { float y[32]; float sumy; };
     __device__ __forceinline__ static void stage(const float* xb, unsigned il, Stage& s) {
-        const float* yb = xb + 128u * (il / 4u) + 32u * (il % 4u);
+        const float4* yb = (const float4*)(xb + 128u * (il / 4u) + 32u * (il % 4u));
+        float4 v[8];
 #pragma unroll
-        for (int r = 0; r < 32; ++r) s.y[r] = yb[r];
+        for (int i = 0; i < 8; ++i) v[i] = yb[i];
+#pragma unroll
+        for (int i = 0; i < 5; ++i) {
+            s.y[i] = v[i].x;
+            s.y[5 + i] = v[i].y;
+            s.y[10 + i] = v[i].z;
+            s.y[15 + i] = v[i].w;
+        }
+        s.y[20] = v[5].x; s.y[21] = v[5].y; s.y[22] = v[5].z; s.y[23] = v[5].w;
+        s.y[25] = v[6].x; s.y[26] = v[6].y; s.y[27] = v[6].z; s.y[28] = v[6].w;
+        s.y[24] = v[7].x;
+        s.y[29] = v[7].y;
+        s.y[30] = v[7].z;
+        s.y[31] = v[7].w;
+        float4 t = v[0];
+#pragma unroll
+        for (int i = 1; i < 8; ++i) {
+            t.x += v[i].x;
+            t.y += v[i].y;
+            t.z += v[i].z;
+            t.w += v[i].w;
+        }
+        s.sumy = (t.x + t.y) + (t.z + t.w);
     }
-    struct Frag { float d; unsigned w[4]; unsigned x0, x1, sh; int p; };
+    struct Frag { float d; unsigned t0; unsigned t1; unsigned t2; };
     __device__ __forceinline__ static Frag frag(const unsigned char* blk, unsigned il) {
         const unsigned s = il / 4u, c = il % 4u;
         const unsigned char* qs = blk + 12u + 24u * s;
         Frag f;
         f.d = mg_t3_2_grid[blk[s]];
-#pragma unroll
-        for (int l = 0; l < 4; ++l) f.w[l] = qs[4u * c + (unsigned)l];
-        f.x0 = qs[16u + 2u * c];
-        f.x1 = qs[17u + 2u * c];
-        f.sh = blk[4u + 2u * s + (c >> 1)];
-        f.p = 2 * (int)(c & 1u);
+        f.t0 = mg_t3_2_trits(qs[4u * c]) | (mg_t3_2_trits(qs[4u * c + 1u]) << 10) | (mg_t3_2_trits(qs[4u * c + 2u]) << 20);
+        f.t1 = mg_t3_2_trits(qs[4u * c + 3u]) | (mg_t3_2_trits(qs[16u + 2u * c]) << 10) | (mg_t3_2_trits(qs[17u + 2u * c]) << 20);
+        f.t2 = (mg_t3_2_trits(blk[4u + 2u * s + (c >> 1)]) >> (4u * (c & 1u))) & 0xFu;
         return f;
     }
     __device__ __forceinline__ static float apply(const Frag& f, const Stage& s) {
-        float a = 0.0f;
+        float a0 = 0.0f, a1 = 0.0f;
 #pragma unroll
-        for (int i = 0; i < 5; ++i) {
-#pragma unroll
-            for (int l = 0; l < 4; ++l) a += (float)(mg_trit_digit(f.w[l], i) - 1) * s.y[4 * i + l];
+        for (int j = 0; j < 15; ++j) {
+            a0 += (float)((f.t0 >> (2u * (unsigned)j)) & 3u) * s.y[j];
+            a1 += (float)((f.t1 >> (2u * (unsigned)j)) & 3u) * s.y[15 + j];
         }
-#pragma unroll
-        for (int l = 0; l < 4; ++l) {
-            a += (float)(mg_trit_digit(f.x0, l) - 1) * s.y[20 + l];
-            a += (float)(mg_trit_digit(f.x1, l) - 1) * s.y[24 + l];
-        }
-        a += (float)(mg_trit_digit(f.x0, 4) - 1) * s.y[28];
-        a += (float)(mg_trit_digit(f.x1, 4) - 1) * s.y[29];
-        a += (float)(mg_trit_digit(f.sh, f.p) - 1) * s.y[30];
-        a += (float)(mg_trit_digit(f.sh, f.p + 1) - 1) * s.y[31];
-        return f.d * a;
+        a0 += (float)(f.t2 & 3u) * s.y[30];
+        a1 += (float)(f.t2 >> 2) * s.y[31];
+        return f.d * ((a0 + a1) - s.sumy);
     }
 };
 

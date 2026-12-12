@@ -260,6 +260,241 @@ __device__ __forceinline__ int mg_fd_row_chunk(int span) {
     return (span + n - 1) / n;
 }
 
+// Whether p holds on any lane of the 32-lane group (Metal simd_any).
+// p: this lane's predicate.
+// Per-thread helper, no launch geometry; called by all 32 lanes of the group.
+__device__ __forceinline__ bool mg_attn_simd_any(bool p) { return __any_sync(0xffffffffu, p); }
+
+// Reads v from lane src of the 32-lane group (Metal simd_shuffle).
+// v: per-lane value; src: source lane, < 32.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ float mg_attn_shfl(float v, int src) { return __shfl_sync(0xffffffffu, v, src, 32); }
+
+// The fp32 KV rows of one (sequence, KV head) for mg_fd_walk: k and v point at slot 0 of the head.
+// key(slot, d4), val(slot, d4): float4 d4 of a row; hd: floats per row.
+// Per-thread accessor, no launch geometry.
+struct MgFdKVF32 {
+    const float* k;
+    const float* v;
+    int hd;
+    __device__ __forceinline__ float4 key(int slot, int d4) const { return ((const float4*)(k + (size_t)slot * (size_t)hd))[d4]; }
+    __device__ __forceinline__ float4 val(int slot, int d4) const { return ((const float4*)(v + (size_t)slot * (size_t)hd))[d4]; }
+};
+
+// The keys a row of flash_decode_partial_kernel (and its quantised twins) sees inside its split: all, or for a tree
+// verification row (tree) the tile slots its 64-bit mask sets (slots before tBase are context and always seen).
+// Key policy of mg_fd_walk: sees(s) whether the row attends key s, bias(s, lane) the lane's share of an additive score
+// term (none here), masks() whether an unseen key's V must be zeroed (a masked tree slot may hold anything).
+struct MgFdTreeKeys {
+    bool tree;
+    int tBase;
+    unsigned int mLo, mHi;
+    __device__ __forceinline__ bool sees(int s) const {
+        if (!tree || s < tBase) return true;
+        const int jn = s - tBase;
+        return ((jn < 32) ? ((mLo >> jn) & 1u) : ((jn < 64) ? ((mHi >> (jn - 32)) & 1u) : 0u)) != 0u;
+    }
+    __device__ __forceinline__ float bias(int s, unsigned int lane) const { return 0.0f; }
+    __device__ __forceinline__ bool masks() const { return tree; }
+};
+
+// The walk of one (row, head, split) item of the split-KV decode partials over keys [s0, s1) in blocks of KB.
+// kv: K/V accessor (key(slot, d4), val(slot, d4)); keys: key policy (sees, bias, masks); qRow: the query row; hd4: headDim / 4; cw: ring length (0 = linear); scale, softcap: score = scale <q, k> + bias, then softcap * tanh(score / softcap) when softcap > 0; lane: lane 0..31; mOut, lOut, o: the record (o[i4] is dims 4 * (lane + 32 * i4) .. + 3; slots past NI stay zero).
+// Helper for one 32-lane group, no launch geometry.
+// Each lane holds NI float4 slots of the row (NI = 1, 2, 4 covers headDim 128, 256, 512). A block's KB partial dots
+// are reduced with a reduce-scatter (KB - 1 + log2(32 / KB) shuffles instead of a 5-shuffle sum per key) that leaves
+// one key per group of 32 / KB lanes, so the block's exps, max and sum run once on the lanes and the output is rescaled
+// once per block. No load sits behind a branch (a lane past hd4 reads slot hd4 - 1 against a zero query), so the KB
+// keys' loads are in flight together. Blocks start at s0, so a row's sums depend on its own key range alone (batch
+// invariance, see mg_fd_row_chunk). A key past s1 or one the policy does not see is dropped (its V zeroed where
+// keys.masks()), and a block with no seen key is skipped whole.
+template <int NI, int KB, typename KV, typename KEYS>
+__device__ __forceinline__ void mg_fd_walk_blocks(
+    const KV& kv, const KEYS& keys, const float* qRow, int hd4, int s0, int s1, int cw, float scale,
+    float softcap, unsigned int lane, float& mOut, float& lOut, float4 (&o)[4]
+) {
+    float4 qv[NI];
+    int dd[NI];
+#pragma unroll
+    for (int i4 = 0; i4 < NI; i4++) {
+        const int d4 = (int)lane + i4 * 32;
+        dd[i4] = min(d4, max(hd4 - 1, 0));
+        qv[i4] = d4 < hd4 ? ((const float4*)qRow)[dd[i4]] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+#pragma unroll
+    for (int i4 = 0; i4 < 4; i4++) o[i4] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    // The lane's key: lane bit 4 is the key's top bit, bit 3 the next, down to bit 5 - log2(KB).
+    constexpr unsigned int lowBit = 32u / (unsigned int)KB;
+    const int myKey = (int)(lane / lowBit);
+    const bool masks = keys.masks();
+    float m = -1e30f, l = 0.0f;
+
+    for (int t0 = s0; t0 < s1; t0 += KB) {
+        const int s = t0 + myKey;
+        const bool vis = s < s1 && keys.sees(s);
+        if (!mg_attn_simd_any(vis)) continue;
+        int slot[KB];
+        float part[KB];
+#pragma unroll
+        for (int j = 0; j < KB; j++) {
+            const int sj = min(t0 + j, s1 - 1);
+            slot[j] = (cw != 0) ? (sj % cw) : sj;
+            float acc = 0.0f;
+#pragma unroll
+            for (int i4 = 0; i4 < NI; i4++) acc += mg_attn_dot4(qv[i4], kv.key(slot[j], dd[i4]));
+            part[j] = acc * scale + keys.bias(sj, lane);
+        }
+        // Reduce-scatter: each level halves the keys a lane holds (the lane with the mask bit set keeps the upper
+        // half), until the lane holds a partial of its own key only; the xors below lowBit finish the sum.
+#pragma unroll
+        for (int n = KB / 2, mask = 16; n >= 1; n /= 2, mask /= 2) {
+            const bool hi = (lane & (unsigned int)mask) != 0u;
+#pragma unroll
+            for (int j = 0; j < n; j++) {
+                const float keep = hi ? part[j + n] : part[j];
+                const float send = hi ? part[j] : part[j + n];
+                part[j] = keep + mg_attn_shfl_xor(send, mask);
+            }
+        }
+        float sc = part[0];
+#pragma unroll
+        for (int mask = (int)lowBit / 2; mask >= 1; mask /= 2) sc += mg_attn_shfl_xor(sc, mask);
+
+        if (softcap > 0.0f) sc = softcap * tanhf(sc / softcap);
+        sc = vis ? sc : -1e30f;
+        float bm = sc;
+#pragma unroll
+        for (int mask = (int)lowBit; mask <= 16; mask *= 2) bm = fmaxf(bm, mg_attn_shfl_xor(bm, mask));
+        const float nm = fmaxf(m, bm);
+        const float alpha = expf(m - nm);
+        const float p = vis ? expf(sc - nm) : 0.0f;
+        float ps = p;
+#pragma unroll
+        for (int mask = (int)lowBit; mask <= 16; mask *= 2) ps += mg_attn_shfl_xor(ps, mask);
+        l = l * alpha + ps;
+        m = nm;
+
+#pragma unroll
+        for (int i4 = 0; i4 < NI; i4++) {
+            o[i4].x *= alpha; o[i4].y *= alpha; o[i4].z *= alpha; o[i4].w *= alpha;
+        }
+#pragma unroll
+        for (int j = 0; j < KB; j++) {
+            const float pj = mg_attn_shfl(p, j * (int)lowBit);
+#pragma unroll
+            for (int i4 = 0; i4 < NI; i4++) {
+                float4 vv = kv.val(slot[j], dd[i4]);
+                if (masks && pj == 0.0f) vv = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                o[i4].x += pj * vv.x; o[i4].y += pj * vv.y; o[i4].z += pj * vv.z; o[i4].w += pj * vv.w;
+            }
+        }
+    }
+    mOut = m;
+    lOut = l;
+}
+
+// mg_fd_walk_blocks for any headDim <= 512: one, two or four float4 slots per lane in blocks of KB1, KB1 / 2 or
+// KB1 / 4 keys (at least one), so a block's loads (NI * KB float4 per lane) stay at KB1. KB1 = 8 for the plain
+// partials; the relative-bias walk takes 4 (see mg_fd_partial_relb).
+// Arguments as mg_fd_walk_blocks.
+// Helper for one 32-lane group, no launch geometry.
+template <int KB1, typename KV, typename KEYS>
+__device__ __forceinline__ void mg_fd_walk(
+    const KV& kv, const KEYS& keys, const float* qRow, int hd4, int s0, int s1, int cw, float scale,
+    float softcap, unsigned int lane, float& m, float& l, float4 (&o)[4]
+) {
+    if (hd4 <= 32) {
+        mg_fd_walk_blocks<1, KB1>(kv, keys, qRow, hd4, s0, s1, cw, scale, softcap, lane, m, l, o);
+    } else if (hd4 <= 64) {
+        mg_fd_walk_blocks<2, (KB1 / 2 > 1 ? KB1 / 2 : 1)>(kv, keys, qRow, hd4, s0, s1, cw, scale, softcap, lane, m, l, o);
+    } else {
+        mg_fd_walk_blocks<4, (KB1 / 4 > 1 ? KB1 / 4 : 1)>(kv, keys, qRow, hd4, s0, s1, cw, scale, softcap, lane, m, l, o);
+    }
+}
+
+// Stores a walk's record [m, l, o] for headDim = 4 * hd4: lane 0 the softmax state, every lane its float4 slots.
+// pOut: the record write; hd4: headDim / 4; s0, s1: the split's key range (an empty one stores m = -1e30, l = 0); m, l, o: the walk's record; lane: lane 0..31.
+// Helper for one 32-lane group, no launch geometry.
+__device__ __forceinline__ void mg_fd_store_record(float* pOut, int hd4, int s0, int s1, float m, float l, const float4 (&o)[4],
+                                                   unsigned int lane) {
+    if (s0 >= s1) { m = -1e30f; l = 0.0f; }
+    if (lane == 0) { pOut[0] = m; pOut[1] = l; }
+#pragma unroll
+    for (int i4 = 0; i4 < 4; i4++) {
+        const int d4 = (int)lane + i4 * 32;
+        if (d4 >= hd4) continue;
+        float* d = pOut + 2 + d4 * 4;
+        d[0] = o[i4].x;
+        d[1] = o[i4].y;
+        d[2] = o[i4].z;
+        d[3] = o[i4].w;
+    }
+}
+
+// Merges the MG_FA_MAX_SPLITS split records of one (row, head) at base into outRow, with an optional sink logit that
+// joins the denominator and carries no value.
+// base: the row's records; pstride: headDim + 2; hd: headDim (even, <= 64 * N2); lane: lane 0..31; outRow: write; hasSink, sinkV: sink logit.
+// Helper for one 32-lane group, no launch geometry.
+// Lane sp reads split sp's (m, l), so the maximum and the weights take two group reductions instead of a serial pass
+// over the splits, and the value pass reads float2 slots with no load behind a per-lane branch (a lane past headDim / 2
+// reads the last slot and stores nothing). An empty split (l = 0, weight 0, uniform over the group) is skipped with its
+// reads: a prefill tile leaves most of a short row's splits empty. The value sum still runs over the splits in order.
+template <int N2>
+__device__ __forceinline__ void mg_fd_merge_row(const float* base, unsigned int pstride, int hd, unsigned int lane, float* outRow,
+                                                bool hasSink, float sinkV) {
+    const unsigned int nSplits = MG_FA_MAX_SPLITS;
+    const float* own = base + (size_t)min(lane, nSplits - 1u) * (size_t)pstride;
+    const float mS = lane < nSplits ? own[0] : -1e30f;
+    const float lS = lane < nSplits ? own[1] : 0.0f;
+    float m = mg_attn_simd_max(mS);
+    if (hasSink) m = fmaxf(m, sinkV);
+    const float w = lS != 0.0f ? expf(mS - m) : 0.0f;
+    float l = mg_attn_simd_sum(lS * w);
+    if (hasSink) l += expf(sinkV - m);
+
+    const int h2 = hd / 2;
+    int dd[N2];
+    float2 acc[N2];
+#pragma unroll
+    for (int i = 0; i < N2; i++) {
+        dd[i] = min((int)lane + i * 32, max(h2 - 1, 0));
+        acc[i] = make_float2(0.0f, 0.0f);
+    }
+    for (unsigned int sp = 0; sp < nSplits; sp++) {
+        const float ws = mg_attn_shfl(w, (int)sp);
+        if (ws == 0.0f) continue;
+        const float2* p2 = (const float2*)(base + (size_t)sp * (size_t)pstride + 2);
+#pragma unroll
+        for (int i = 0; i < N2; i++) {
+            const float2 x = p2[dd[i]];
+            acc[i].x += x.x * ws;
+            acc[i].y += x.y * ws;
+        }
+    }
+    const float inv = (l > 0.0f) ? (1.0f / l) : 1.0f;
+#pragma unroll
+    for (int i = 0; i < N2; i++) {
+        const int d2 = (int)lane + i * 32;
+        if (d2 < h2) ((float2*)outRow)[d2] = make_float2(acc[i].x * inv, acc[i].y * inv);
+    }
+}
+
+// mg_fd_merge_row for any even headDim <= 512.
+// Arguments as mg_fd_merge_row.
+// Helper for one 32-lane group, no launch geometry.
+__device__ __forceinline__ void mg_fd_merge(const float* base, unsigned int pstride, int hd, unsigned int lane, float* outRow,
+                                            bool hasSink, float sinkV) {
+    if (hd <= 64) {
+        mg_fd_merge_row<1>(base, pstride, hd, lane, outRow, hasSink, sinkV);
+    } else if (hd <= 128) {
+        mg_fd_merge_row<2>(base, pstride, hd, lane, outRow, hasSink, sinkV);
+    } else if (hd <= 256) {
+        mg_fd_merge_row<4>(base, pstride, hd, lane, outRow, hasSink, sinkV);
+    } else {
+        mg_fd_merge_row<8>(base, pstride, hd, lane, outRow, hasSink, sinkV);
+    }
+}
+
 // Batched split-KV decode attention, partial pass: one online-softmax record per (row, head, split), written as [m, l, sum_s exp(score - m) * V[d]] (headDim + 2 floats, headDim <= 512). tokenPos/maxSeqLen come from state. Scalars are device pointers (compiled-plan binding), so this is also the ICB entry.
 // q: [B, nHeads, headDim] f32 read; kCache, vCache: [B, nKVHeads, maxSeqLen, headDim] f32 read (per-sequence KV region); partials: [B * nHeads * MG_FA_MAX_SPLITS, headDim + 2] f32 write; state: u32 state block read; pB, pNHeads, pNKVHeads, pHeadDim: shape; pWindowSize: sliding window (0 = none); pScale: score scale; pSoftcap: tanh cap (<= 0 = none); pCircularWindow: ring length (0 = linear); seqPos: [B] i32 per-row positions (tree rows: five arrays of B) or null.
 // Launch: 1D, any block count, block size a multiple of 32; one 32-lane group per (row, head, split) grid-strided.
@@ -321,65 +556,17 @@ extern "C" __global__ void flash_decode_partial_kernel(
         int s0 = sStart + (int)sp * chunk;
         int s1 = min(s0 + chunk, sEnd);
 
-        const float4* qVec4 = (const float4*)(q + (size_t)bh * (size_t)hd);
         float* pOut = partials + (size_t)(bh * nSplits + sp) * (size_t)pstride;
         // circularWindow carries the ring length R (0 = linear); heads stride by R slots.
         size_t kvHeadStride = (circularWindow != 0u) ? (size_t)circularWindow : (size_t)maxSeqLen;
         size_t kvSeqBase = (size_t)b * perSeqKV + ((size_t)kvHead * kvHeadStride) * (size_t)hd;
 
-        float m = -1e30f;
-        float l = 0.0f;
-        float oLocal[16];
-#pragma unroll
-        for (int i = 0; i < 16; i++) oLocal[i] = 0.0f;
-
-        for (int s = s0; s < s1; s++) {
-            if (treeRow && s >= tBase) {
-                const int j = s - tBase;
-                const unsigned int bit = (j < 32) ? ((mLo >> j) & 1u) : ((j < 64) ? ((mHi >> (j - 32)) & 1u) : 0u);
-                if (bit == 0u) continue;
-            }
-            int slot = (circularWindow != 0u) ? (s % (int)circularWindow) : s;
-            size_t kvOff = kvSeqBase + (size_t)slot * (size_t)hd;
-            const float4* kVec4 = (const float4*)(kCache + kvOff);
-            const float4* vVec4 = (const float4*)(vCache + kvOff);
-
-            float score = 0.0f;
-            for (int d4 = (int)simdLane; d4 < hd4; d4 += 32) {
-                score += mg_attn_dot4(qVec4[d4], kVec4[d4]);
-            }
-            score = mg_attn_simd_sum(score) * scale;
-            if (softcap > 0.0f) score = softcap * tanhf(score / softcap);
-
-            float nm = fmaxf(m, score);
-            float alpha = expf(m - nm);
-            float beta = expf(score - nm);
-            l = l * alpha + beta;
-            m = nm;
-#pragma unroll
-            for (int i4 = 0; i4 < 4; i4++) {
-                int d4 = (int)simdLane + i4 * 32;
-                if (d4 >= hd4) continue;
-                float4 vv = vVec4[d4];
-                oLocal[i4 * 4 + 0] = oLocal[i4 * 4 + 0] * alpha + beta * vv.x;
-                oLocal[i4 * 4 + 1] = oLocal[i4 * 4 + 1] * alpha + beta * vv.y;
-                oLocal[i4 * 4 + 2] = oLocal[i4 * 4 + 2] * alpha + beta * vv.z;
-                oLocal[i4 * 4 + 3] = oLocal[i4 * 4 + 3] * alpha + beta * vv.w;
-            }
-        }
-
-        if (s0 >= s1) { m = -1e30f; l = 0.0f; }
-        if (simdLane == 0) { pOut[0] = m; pOut[1] = l; }
-#pragma unroll
-        for (int i4 = 0; i4 < 4; i4++) {
-            int d4 = (int)simdLane + i4 * 32;
-            if (d4 >= hd4) continue;
-            int dBase = d4 * 4;
-            pOut[2 + dBase + 0] = oLocal[i4 * 4 + 0];
-            pOut[2 + dBase + 1] = oLocal[i4 * 4 + 1];
-            pOut[2 + dBase + 2] = oLocal[i4 * 4 + 2];
-            pOut[2 + dBase + 3] = oLocal[i4 * 4 + 3];
-        }
+        float m, l;
+        float4 o[4];
+        const MgFdKVF32 kv = {kCache + kvSeqBase, vCache + kvSeqBase, hd};
+        const MgFdTreeKeys keys = {treeRow, tBase, mLo, mHi};
+        mg_fd_walk<8>(kv, keys, q + (size_t)bh * (size_t)hd, hd4, s0, s1, (int)circularWindow, scale, softcap, simdLane, m, l, o);
+        mg_fd_store_record(pOut, hd4, s0, s1, m, l, o, simdLane);
     }
 }
 
@@ -403,34 +590,7 @@ extern "C" __global__ void flash_decode_merge_kernel(
 
     for (unsigned int bh = globalSimdId; bh < totalBH; bh += totalSimdGroups) {
         const float* base = partials + (size_t)(bh * nSplits) * (size_t)pstride;
-
-        float m = -1e30f;
-        for (unsigned int sp = 0; sp < nSplits; sp++) {
-            m = fmaxf(m, base[(size_t)sp * (size_t)pstride + 0]);
-        }
-        float l = 0.0f;
-        float acc[16];
-#pragma unroll
-        for (int i = 0; i < 16; i++) acc[i] = 0.0f;
-        for (unsigned int sp = 0; sp < nSplits; sp++) {
-            const float* p = base + (size_t)sp * (size_t)pstride;
-            // An empty split (l = 0, past the row's own split count) adds exactly zero; skipping it saves its reads.
-            if (p[1] == 0.0f) continue;
-            float w = expf(p[0] - m);
-            l += p[1] * w;
-#pragma unroll
-            for (int i = 0; i < 16; i++) {
-                int d = (int)simdLane + i * 32;
-                if (d < hd) acc[i] += p[2 + d] * w;
-            }
-        }
-        float inv = (l > 0.0f) ? (1.0f / l) : 1.0f;
-        float* outRow = out + (size_t)bh * (size_t)hd;
-#pragma unroll
-        for (int i = 0; i < 16; i++) {
-            int d = (int)simdLane + i * 32;
-            if (d < hd) outRow[d] = acc[i] * inv;
-        }
+        mg_fd_merge(base, pstride, hd, simdLane, out + (size_t)bh * (size_t)hd, false, 0.0f);
     }
 }
 
@@ -454,35 +614,7 @@ extern "C" __global__ void flash_decode_merge_sink_kernel(
 
     for (unsigned int bh = globalSimdId; bh < totalBH; bh += totalSimdGroups) {
         const float* base = partials + (size_t)(bh * nSplits) * (size_t)pstride;
-        const float sinkV = sinks[bh % mg_attn_umax(1u, nHeads)];
-
-        float m = sinkV;
-        for (unsigned int sp = 0; sp < nSplits; sp++) {
-            m = fmaxf(m, base[(size_t)sp * (size_t)pstride + 0]);
-        }
-        float l = expf(sinkV - m);
-        float acc[16];
-#pragma unroll
-        for (int i = 0; i < 16; i++) acc[i] = 0.0f;
-        for (unsigned int sp = 0; sp < nSplits; sp++) {
-            const float* p = base + (size_t)sp * (size_t)pstride;
-            // An empty split (l = 0, past the row's own split count) adds exactly zero; skipping it saves its reads.
-            if (p[1] == 0.0f) continue;
-            float w = expf(p[0] - m);
-            l += p[1] * w;
-#pragma unroll
-            for (int i = 0; i < 16; i++) {
-                int d = (int)simdLane + i * 32;
-                if (d < hd) acc[i] += p[2 + d] * w;
-            }
-        }
-        float inv = (l > 0.0f) ? (1.0f / l) : 1.0f;
-        float* outRow = out + (size_t)bh * (size_t)hd;
-#pragma unroll
-        for (int i = 0; i < 16; i++) {
-            int d = (int)simdLane + i * 32;
-            if (d < hd) outRow[d] = acc[i] * inv;
-        }
+        mg_fd_merge(base, pstride, hd, simdLane, out + (size_t)bh * (size_t)hd, true, sinks[bh % mg_attn_umax(1u, nHeads)]);
     }
 }
 
@@ -543,6 +675,31 @@ __device__ __forceinline__ float4 mg_attn_dequant4(const mg_attn_blk_q4_1* b, in
     unsigned int b1 = b->qs[(o >> 1) + 1];
     return make_float4((float)(b0 & 0xFu) * d + m, (float)((b0 >> 4) & 0xFu) * d + m,
                        (float)(b1 & 0xFu) * d + m, (float)((b1 >> 4) & 0xFu) * d + m);
+}
+
+// The quantised KV rows of one (sequence, KV head) for mg_fd_walk, dequantised per float4 as consumed: k and v point at
+// slot 0 of the head, bph blocks per row.
+// key(slot, d4), val(slot, d4): float4 d4 of a row.
+// Per-thread accessor, no launch geometry.
+template <typename BLK>
+struct MgFdKVQ {
+    const BLK* k;
+    const BLK* v;
+    int bph;
+    __device__ __forceinline__ float4 key(int slot, int d4) const { return mg_attn_dequant4(k + (size_t)slot * (size_t)bph + (d4 >> 3), (d4 * 4) & 31); }
+    __device__ __forceinline__ float4 val(int slot, int d4) const { return mg_attn_dequant4(v + (size_t)slot * (size_t)bph + (d4 >> 3), (d4 * 4) & 31); }
+};
+
+// The K/V accessor of mg_fd_walk for one cache row type: fp32 rows of unitsPerRow floats, or quantised rows of
+// unitsPerRow blocks; k and v point at slot 0 of the (sequence, KV head).
+// k, v: row 0 of the head; unitsPerRow: floats or blocks per row.
+// Per-thread helpers, no launch geometry.
+__device__ __forceinline__ MgFdKVF32 mg_fd_kv(const float* k, const float* v, int unitsPerRow) {
+    return MgFdKVF32{k, v, unitsPerRow};
+}
+template <typename BLK>
+__device__ __forceinline__ MgFdKVQ<BLK> mg_fd_kv(const BLK* k, const BLK* v, int unitsPerRow) {
+    return MgFdKVQ<BLK>{k, v, unitsPerRow};
 }
 
 // Quantizes one 32-float block per (kv head, block of its head dim) for every row of the dispatch; blockIdx.y splits the rows (rows write different slots). Row modes as in kv_store_kernel: activeBatch <= 1 stores one token at state[0]; flags & 2 (batched decode) maps row bt to sequence bt / T at position seqPos[bt] (tree rows: slot seqPos[activeBatch + bt]); otherwise consecutive positions of one sequence. A float offset is a block offset / 32 (headDim is a multiple of 32).
@@ -616,7 +773,7 @@ extern "C" __global__ void kv_store_q4_1_kernel(
     mg_kv_store_batched_q<mg_attn_blk_q4_1>(newK, newV, kCache, vCache, state, pNKVHeads, pHeadDim, pWindowSize, pFlags, seqPos);
 }
 
-// flash_decode_partial_kernel with K/V read from quantized blocks, dequantized per float4 as consumed; the merge kernel is shared.
+// flash_decode_partial_kernel with K/V read from quantized blocks through mg_fd_walk (MgFdKVQ); the merge kernel is shared.
 // Arguments as flash_decode_partial_q8_0_kernel.
 // Launch: see flash_decode_partial_q8_0_kernel.
 template <typename BLK>
@@ -679,66 +836,17 @@ __device__ __forceinline__ void mg_fd_partial_q(
         int s0 = sStart + (int)sp * chunk;
         int s1 = min(s0 + chunk, sEnd);
 
-        const float4* qVec4 = (const float4*)(q + (size_t)bh * (size_t)hd);
         float* pOut = partials + (size_t)(bh * nSplits + sp) * (size_t)pstride;
         // circularWindow carries the ring length R (0 = linear); heads stride by R slots.
         size_t kvHeadStride = (circularWindow != 0u) ? (size_t)circularWindow : (size_t)maxSeqLen;
         size_t kvBlkBase = (size_t)b * perSeqBlk + ((size_t)kvHead * kvHeadStride) * (size_t)bph;
 
-        float m = -1e30f;
-        float l = 0.0f;
-        float oLocal[16];
-#pragma unroll
-        for (int i = 0; i < 16; i++) oLocal[i] = 0.0f;
-
-        for (int s = s0; s < s1; s++) {
-            if (treeRow && s >= tBase) {
-                const int j = s - tBase;
-                const unsigned int bit = (j < 32) ? ((mLo >> j) & 1u) : ((j < 64) ? ((mHi >> (j - 32)) & 1u) : 0u);
-                if (bit == 0u) continue;
-            }
-            int slot = (circularWindow != 0u) ? (s % (int)circularWindow) : s;
-            size_t blkOff = kvBlkBase + (size_t)slot * (size_t)bph;
-            const BLK* kRow = kCache + blkOff;
-            const BLK* vRow = vCache + blkOff;
-
-            float score = 0.0f;
-            for (int d4 = (int)simdLane; d4 < hd4; d4 += 32) {
-                float4 k4 = mg_attn_dequant4(kRow + (d4 >> 3), (d4 * 4) & 31);
-                score += mg_attn_dot4(qVec4[d4], k4);
-            }
-            score = mg_attn_simd_sum(score) * scale;
-            if (softcap > 0.0f) score = softcap * tanhf(score / softcap);
-
-            float nm = fmaxf(m, score);
-            float alpha = expf(m - nm);
-            float beta = expf(score - nm);
-            l = l * alpha + beta;
-            m = nm;
-#pragma unroll
-            for (int i4 = 0; i4 < 4; i4++) {
-                int d4 = (int)simdLane + i4 * 32;
-                if (d4 >= hd4) continue;
-                float4 vv = mg_attn_dequant4(vRow + (d4 >> 3), (d4 * 4) & 31);
-                oLocal[i4 * 4 + 0] = oLocal[i4 * 4 + 0] * alpha + beta * vv.x;
-                oLocal[i4 * 4 + 1] = oLocal[i4 * 4 + 1] * alpha + beta * vv.y;
-                oLocal[i4 * 4 + 2] = oLocal[i4 * 4 + 2] * alpha + beta * vv.z;
-                oLocal[i4 * 4 + 3] = oLocal[i4 * 4 + 3] * alpha + beta * vv.w;
-            }
-        }
-
-        if (s0 >= s1) { m = -1e30f; l = 0.0f; }
-        if (simdLane == 0) { pOut[0] = m; pOut[1] = l; }
-#pragma unroll
-        for (int i4 = 0; i4 < 4; i4++) {
-            int d4 = (int)simdLane + i4 * 32;
-            if (d4 >= hd4) continue;
-            int dBase = d4 * 4;
-            pOut[2 + dBase + 0] = oLocal[i4 * 4 + 0];
-            pOut[2 + dBase + 1] = oLocal[i4 * 4 + 1];
-            pOut[2 + dBase + 2] = oLocal[i4 * 4 + 2];
-            pOut[2 + dBase + 3] = oLocal[i4 * 4 + 3];
-        }
+        float m, l;
+        float4 o[4];
+        const MgFdKVQ<BLK> kv = {kCache + kvBlkBase, vCache + kvBlkBase, bph};
+        const MgFdTreeKeys keys = {treeRow, tBase, mLo, mHi};
+        mg_fd_walk<8>(kv, keys, q + (size_t)bh * (size_t)hd, hd4, s0, s1, (int)circularWindow, scale, softcap, simdLane, m, l, o);
+        mg_fd_store_record(pOut, hd4, s0, s1, m, l, o, simdLane);
     }
 }
 

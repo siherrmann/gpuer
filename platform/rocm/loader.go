@@ -83,6 +83,11 @@ var (
 	HipGraphLaunch        func(graphExec uintptr, stream uintptr) int
 	HipGraphDestroy       func(graph uintptr) int
 	HipGraphExecDestroy   func(graphExec uintptr) int
+	// HipStreamGetCaptureInfo is hipStreamGetCaptureInfo_v2: it reports the graph a stream is capturing into (id,
+	// dependencies and their count may be nil, status may not).
+	HipStreamGetCaptureInfo func(stream uintptr, status *int32, id *uint64, graph *uintptr, deps *uintptr, numDeps *uintptr) int
+	// HipGraphGetNodes reports a graph's node count in numNodes when nodes is nil.
+	HipGraphGetNodes func(graph uintptr, nodes *uintptr, numNodes *uintptr) int
 )
 
 // hipBLAS Function Pointers
@@ -226,6 +231,8 @@ func LoadSymbols() error {
 			purego.RegisterLibFunc(&HipGraphLaunch, libHip, "hipGraphLaunch")
 			purego.RegisterLibFunc(&HipGraphDestroy, libHip, "hipGraphDestroy")
 			purego.RegisterLibFunc(&HipGraphExecDestroy, libHip, "hipGraphExecDestroy")
+			purego.RegisterLibFunc(&HipStreamGetCaptureInfo, libHip, "hipStreamGetCaptureInfo_v2")
+			purego.RegisterLibFunc(&HipGraphGetNodes, libHip, "hipGraphGetNodes")
 		}()
 		func() {
 			defer func() { recover() }()

@@ -14,8 +14,8 @@ import (
 //
 // UNTESTED: written without an NVIDIA GPU or CUDA toolchain, from the driver API documentation
 // (cuStreamBeginCapture_v2, cuStreamEndCapture, cuGraphInstantiateWithFlags (CUDA >= 11.4), cuGraphLaunch,
-// cuGraphExecDestroy, cuGraphDestroy). The symbols are bound lazily so the rest of the driver is unaffected on
-// drivers that lack them.
+// cuGraphExecDestroy, cuGraphDestroy, cuStreamGetCaptureInfo_v2, cuGraphGetNodes). The symbols are bound lazily so the
+// rest of the driver is unaffected on drivers that lack them.
 
 var (
 	capOnce sync.Once
@@ -27,6 +27,11 @@ var (
 	cuGraphLaunch               func(exec uintptr, stream uintptr) int32
 	cuGraphExecDestroy          func(exec uintptr) int32
 	cuGraphDestroy              func(graph uintptr) int32
+	// cuStreamGetCaptureInfo is cuStreamGetCaptureInfo_v2: the graph a stream is capturing into (id, dependencies and
+	// their count may be nil).
+	cuStreamGetCaptureInfo func(stream uintptr, status *int32, id *uint64, graph *uintptr, deps *uintptr, numDeps *uintptr) int32
+	// cuGraphGetNodes reports a graph's node count in numNodes when nodes is nil.
+	cuGraphGetNodes func(graph uintptr, nodes *uintptr, numNodes *uintptr) int32
 )
 
 func loadCaptureSymbols() error {
@@ -46,6 +51,8 @@ func loadCaptureSymbols() error {
 		purego.RegisterLibFunc(&cuGraphLaunch, libCuda, "cuGraphLaunch")
 		purego.RegisterLibFunc(&cuGraphExecDestroy, libCuda, "cuGraphExecDestroy")
 		purego.RegisterLibFunc(&cuGraphDestroy, libCuda, "cuGraphDestroy")
+		purego.RegisterLibFunc(&cuStreamGetCaptureInfo, libCuda, "cuStreamGetCaptureInfo_v2")
+		purego.RegisterLibFunc(&cuGraphGetNodes, libCuda, "cuGraphGetNodes")
 	})
 	return capErr
 }
@@ -56,7 +63,8 @@ type capturedGraph struct {
 }
 
 // CaptureStream records record() on stream into an instantiated CUgraphExec (relaxed capture mode, so cuBLAS may
-// allocate its workspace on first use). See backend.StreamGraphCapturer.
+// allocate its workspace on first use). Captures run one at a time (captureMu), which is what lets CapturedDispatches
+// know the stream being recorded. See backend.StreamGraphCapturer.
 func (d *Driver) CaptureStream(stream backend.Stream, record func() error) (backend.CapturedGraph, error) {
 	if err := loadCaptureSymbols(); err != nil {
 		return nil, err
@@ -66,11 +74,15 @@ func (d *Driver) CaptureStream(stream backend.Stream, record func() error) (back
 	}
 	defer d.ensureCurrent()()
 	sh := stream.Handle()
+	captureMu.Lock()
+	defer captureMu.Unlock()
 	const cuStreamCaptureModeRelaxed = 2
 	if res := cuStreamBeginCapture(sh, cuStreamCaptureModeRelaxed); res != 0 {
 		return nil, fmt.Errorf("cuStreamBeginCapture failed: code %d", res)
 	}
+	d.capStream = sh
 	recErr := record()
+	d.capStream = 0
 	var graph uintptr
 	endRes := cuStreamEndCapture(sh, &graph)
 	if recErr != nil {
@@ -111,4 +123,26 @@ func (g *capturedGraph) Release() {
 	g.exec = 0
 }
 
-var _ backend.StreamGraphCapturer = (*Driver)(nil)
+// CapturedDispatches implements backend.CaptureDispatchCounter: the number of nodes the graph CaptureStream is
+// recording holds so far, 0 outside a capture. A node is whatever reached the captured stream (a kernel launch, a
+// cuBLAS call, an async copy); work that bypasses the stream adds none, which is how Build names the op that did.
+func (d *Driver) CapturedDispatches() int {
+	if d.capStream == 0 {
+		return 0
+	}
+	var status int32
+	var graph uintptr
+	if cuStreamGetCaptureInfo(d.capStream, &status, nil, &graph, nil, nil) != 0 || graph == 0 {
+		return 0
+	}
+	var n uintptr
+	if cuGraphGetNodes(graph, nil, &n) != 0 {
+		return 0
+	}
+	return int(n)
+}
+
+var (
+	_ backend.StreamGraphCapturer    = (*Driver)(nil)
+	_ backend.CaptureDispatchCounter = (*Driver)(nil)
+)

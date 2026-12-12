@@ -80,6 +80,7 @@ type Driver struct {
 	pinned     map[unsafe.Pointer]uintptr // PinHost ranges -> device-visible address
 	hostAllocs map[unsafe.Pointer]uintptr // AllocPinned ranges -> size
 	execStream backend.Stream             // stream used by ExecutePlanned when the caller passes none
+	capStream  uintptr                    // the stream CaptureStream is recording, 0 outside it (see CapturedDispatches)
 }
 
 func NewDriver() *Driver {

@@ -349,6 +349,20 @@ func (d *Driver) AllocNoCopy(host unsafe.Pointer, size int64) (backend.DevicePtr
 	return MetalDevicePtr{buffer: buf, offset: 0, size: size, cpuAddr: host}, nil
 }
 
+var _ backend.HostMapper = (*Driver)(nil)
+
+// MapHost wraps a page-aligned host range as a Metal buffer without copying (AllocNoCopy): on unified memory the GPU
+// reads and writes those very pages.
+func (d *Driver) MapHost(host []byte) (backend.DevicePtr, error) {
+	if len(host) == 0 {
+		return nil, fmt.Errorf("MapHost: empty host range")
+	}
+	return d.AllocNoCopy(unsafe.Pointer(&host[0]), int64(len(host)))
+}
+
+// UnmapHost releases the Metal buffer of a MapHost range; the pages stay the caller's.
+func (d *Driver) UnmapHost(dev backend.DevicePtr) error { return d.Free(dev) }
+
 func (d *Driver) Free(ptr backend.DevicePtr) error {
 	if ptr == nil || ptr.Uintptr() == 0 {
 		return nil

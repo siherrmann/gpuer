@@ -93,6 +93,44 @@ func TestDriver_CaptureStream(t *testing.T) {
 	})
 }
 
+func TestDriver_CapturedDispatches(t *testing.T) {
+	s := CudaStream{handle: 0x3100}
+	t.Run("outside a capture it is 0", func(t *testing.T) {
+		installFakeCuda(t)
+		g := installFakeGraph(t)
+		g.nodes = 4
+		assert.Equal(t, 0, NewDriver().CapturedDispatches())
+		assert.Empty(t, g.infoStreams)
+	})
+	t.Run("during a capture it is the node count of the graph the stream records into", func(t *testing.T) {
+		installFakeCuda(t)
+		g := installFakeGraph(t)
+		d := NewDriver()
+		var during []int
+		_, err := d.CaptureStream(s, func() error {
+			during = append(during, d.CapturedDispatches())
+			g.nodes = 3
+			during = append(during, d.CapturedDispatches())
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []int{0, 3}, during)
+		assert.Equal(t, []uintptr{0x3100, 0x3100}, g.infoStreams)
+		assert.Equal(t, 0, d.CapturedDispatches(), "the capture has ended")
+	})
+	t.Run("a failing query counts nothing", func(t *testing.T) {
+		installFakeCuda(t)
+		g := installFakeGraph(t)
+		g.nodes = 5
+		cuGraphGetNodes = func(graph uintptr, nodes *uintptr, n *uintptr) int32 { *n = 5; return 1 }
+		d := NewDriver()
+		var got int
+		_, err := d.CaptureStream(s, func() error { got = d.CapturedDispatches(); return nil })
+		require.NoError(t, err)
+		assert.Equal(t, 0, got)
+	})
+}
+
 func TestCapturedGraph_Launch(t *testing.T) {
 	t.Run("launches the exec on the stream", func(t *testing.T) {
 		installFakeCuda(t)

@@ -542,8 +542,8 @@ func TestActVarlenAttn(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			actAttnRun(t, h, tc, func(c actAttnCase, p actAttnBufs) error {
-				return h.MathEng.DispatchKernel(h.Ctx, "varlen_attention_f16_kernel", [3]uint32{uint32(c.tiles()), uint32(c.nHeads), uint32(c.headDim / 256)}, [3]uint32{32, 1, 1},
-					[]backend.DevicePtr{p.qkv, p.out, p.tok0, p.cnt, p.seqStart, p.seqLen}, []any{int32(c.nHeads), int32(c.nKV), int32(c.headDim), int32(c.window)})
+				// head dims 256 and 512 take the matrix-unit variant where the device has it; the method picks it and its launch shape
+				return h.MathEng.VarlenAttentionAct(h.Ctx, p.qkv, p.out, p.tok0, p.cnt, p.seqStart, p.seqLen, c.tiles(), c.nHeads, c.nKV, c.headDim, c.window)
 			})
 		})
 	}

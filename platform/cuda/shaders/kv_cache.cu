@@ -66,6 +66,71 @@ __device__ __forceinline__ void mg_kv_cache_store_advanced(
 
 #define MG_KV_STORE_BATCHED_DECODE 2u
 
+// Rows of mg_kv_store_rows whose loads are issued before their stores.
+#define MG_KV_STORE_ROWS 2
+
+// The multi-row modes of kv_store_kernel: every thread copies its own elements (e = id, id + total, ...) of every row,
+// MG_KV_STORE_ROWS rows at a time with their loads ahead of the stores. A thread keeps an element for all rows and
+// stores them in row order, so where two rows hit the same slot (a ring shorter than the tile) the later row still
+// wins, as in the row-by-row copy. Scalar copies, so no alignment assumption on the pointers.
+// k, v, keyCache, valueCache, state, seqPos: as kv_store_kernel; nKVHeads, headDim: shape; tokenPos, maxSeqLen, windowSize, flags, activeBatch: from kv_store_kernel's prologue; id, total: thread index and grid width.
+// Per-thread helper, launch as kv_store_kernel.
+// Row modes: flags & MG_KV_STORE_BATCHED_DECODE maps row bt to sequence bt / state[13] (region stride state[12]) at
+// position seqPos[bt] (tree verification: slot seqPos[activeBatch + bt]; a negative position is padding and stores
+// nothing); otherwise row b goes to position tokenPos + b of the one sequence.
+__device__ __forceinline__ void mg_kv_store_rows(
+    const float* k, const float* v, float* keyCache, float* valueCache,
+    const unsigned int* state, int nKVHeads, int headDim, int tokenPos, int maxSeqLen, int windowSize, unsigned int flags,
+    const int* seqPos, int activeBatch, unsigned int id, unsigned int total
+) {
+    const bool batched = (flags & MG_KV_STORE_BATCHED_DECODE) != 0u;
+    const bool ring = windowSize > 0 && (flags & 1u) != 0u;
+    const int headStride = ring ? windowSize : maxSeqLen;
+    const size_t perSeqStride = (batched && state) ? (size_t)state[12] : 0;
+    int T = (batched && state) ? (int)state[13] : 1;
+    if (T < 1) T = 1;
+    const bool tree = batched && seqPos && state && state[14] != 0u;
+    const unsigned int rowElems = (unsigned int)(nKVHeads * headDim);
+    const unsigned int stride = total > 0u ? total : 1u;
+
+    for (int bt0 = 0; bt0 < activeBatch; bt0 += MG_KV_STORE_ROWS) {
+        // Cache offset of each row's element 0 at its slot, -1 where the row stores nothing.
+        long long base[MG_KV_STORE_ROWS];
+#pragma unroll
+        for (int r = 0; r < MG_KV_STORE_ROWS; r++) {
+            const int bt = bt0 + r;
+            base[r] = -1;
+            if (bt >= activeBatch) continue;
+            int pos = tokenPos + bt;
+            if (batched) {
+                pos = seqPos ? (tree ? seqPos[activeBatch + bt] : seqPos[bt]) : tokenPos;
+                if (seqPos && pos < 0) continue;
+            }
+            const int slot = mg_kv_cache_slot_pos(pos, windowSize, ring);
+            if (slot >= headStride) continue;
+            base[r] = (long long)((size_t)(bt / T) * perSeqStride) + (long long)slot * (long long)headDim;
+        }
+        for (unsigned int e = id; e < rowElems; e += stride) {
+            const int h = (int)e / headDim;
+            const long long eOff = (long long)h * (long long)headStride * (long long)headDim + (long long)((int)e - h * headDim);
+            float kx[MG_KV_STORE_ROWS], vx[MG_KV_STORE_ROWS];
+#pragma unroll
+            for (int r = 0; r < MG_KV_STORE_ROWS; r++) {
+                // only a row that stores is read: k and v may end at the last such row
+                const size_t src = (size_t)(bt0 + r) * (size_t)rowElems + e;
+                kx[r] = base[r] >= 0 ? k[src] : 0.0f;
+                vx[r] = base[r] >= 0 ? v[src] : 0.0f;
+            }
+#pragma unroll
+            for (int r = 0; r < MG_KV_STORE_ROWS; r++) {
+                if (base[r] < 0) continue;
+                if (keyCache) keyCache[base[r] + eOff] = kx[r];
+                if (valueCache) valueCache[base[r] + eOff] = vx[r];
+            }
+        }
+    }
+}
+
 // Stores the current token's K/V rows into the KV cache. flags bit0 = circular SWA ring, bit1 = batched decode (B sequences, each into its own KV region of stride state[12] floats; row bt belongs to sequence bt / state[13]); the store position is seqPos[row] when bound, else state[0]. Tree verification (state[14] != 0) stores at slot seqPos[activeBatch + row]. Scalars are device pointers (compiled-plan binding), so this is also the ICB entry.
 // k, v: [activeBatch, nKVHeads, headDim] f32 read; keyCache, valueCache: [nKVHeads, maxSeqLen, headDim] f32 write (sequence-0 per-layer base; either may be null); state: u32 (0 = tokenPos, 1 = maxSeqLen, 3 = activeBatch, 12 = per-sequence stride, 13 = T, 14 = tree flag) or null; pNKVHeads, pHeadDim: shape; pWindowSize: ring length (0 = none, f32); pFlags: store flags; seqPos: [activeBatch] i32 positions or null.
 // Launch: 1D, any grid size, 256 threads per block; id = global thread index, totalThreads = grid width.
@@ -92,29 +157,9 @@ extern "C" __global__ void kv_store_kernel(
     int winSize = (int)(*pWindowSize);
     if (activeBatch <= 1) {
         mg_kv_cache_store_advanced(k, v, keyCache, valueCache, (int)nKVHeads, (int)headDim, tokenPos, maxSeqLen, winSize, flags, id, totalThreads);
-    } else if ((flags & MG_KV_STORE_BATCHED_DECODE) != 0) {
-        size_t perSeqStride = state ? (size_t)state[12] : 0;
-        int Tt = state ? (int)state[13] : 1;
-        if (Tt < 1) Tt = 1;
-        for (int bt = 0; bt < activeBatch; bt++) {
-            int b = bt / Tt;
-            size_t rowOff = (size_t)bt * (size_t)nKVHeads * (size_t)headDim;
-            size_t regOff = (size_t)b * perSeqStride;
-            int posB = seqPos ? seqPos[bt] : tokenPos;
-            // tree verification (state[14]): the KV slot is seqPos[activeBatch + bt], the position seqPos[bt]
-            if (seqPos && state && state[14] != 0u) posB = seqPos[activeBatch + bt];
-            if (posB < 0) continue; // a padding row (see PadRowSkip): nothing to store
-            mg_kv_cache_store_advanced(k + rowOff, v + rowOff,
-                keyCache + regOff, valueCache + regOff,
-                (int)nKVHeads, (int)headDim, posB, maxSeqLen, winSize, flags, id, totalThreads);
-        }
     } else {
-        for (int b = 0; b < activeBatch; b++) {
-            const float* kB = k + (size_t)b * (size_t)nKVHeads * (size_t)headDim;
-            const float* vB = v + (size_t)b * (size_t)nKVHeads * (size_t)headDim;
-            int posB = tokenPos + b;
-            mg_kv_cache_store_advanced(kB, vB, keyCache, valueCache, (int)nKVHeads, (int)headDim, posB, maxSeqLen, winSize, flags, id, totalThreads);
-        }
+        mg_kv_store_rows(k, v, keyCache, valueCache, state, (int)nKVHeads, (int)headDim, tokenPos, maxSeqLen, winSize, flags,
+                         seqPos, activeBatch, id, totalThreads);
     }
 }
 

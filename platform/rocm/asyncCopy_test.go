@@ -397,3 +397,74 @@ func TestDriver_destroyLiveStreams(t *testing.T) {
 		assert.Nil(t, d.streams)
 	})
 }
+
+func TestDriver_MapHost(t *testing.T) {
+	t.Run("registers the range mapped and returns its device address", func(t *testing.T) {
+		d, f := newInstalledDriver(t)
+		f.hostVA = 0x7000
+		host := make([]byte, 4096)
+		ptr, err := d.MapHost(host)
+		require.NoError(t, err)
+		assert.Equal(t, uintptr(0x7000), ptr.Uintptr())
+		assert.Equal(t, int64(4096), ptr.Size())
+		assert.Equal(t, []uint32{3}, f.flags, "portable|mapped")
+		assert.Equal(t, unsafe.Pointer(&host[0]), d.mappedHost[0x7000])
+	})
+	t.Run("an empty range is an error", func(t *testing.T) {
+		d, f := newInstalledDriver(t)
+		_, err := d.MapHost(nil)
+		assert.ErrorContains(t, err, "empty host range")
+		assert.Equal(t, 0, f.count("HipHostRegister"))
+	})
+	t.Run("missing bindings are an error", func(t *testing.T) {
+		d, _ := newInstalledDriver(t)
+		HipHostGetDevicePointer = nil
+		_, err := d.MapHost(make([]byte, 8))
+		assert.ErrorContains(t, err, "hipHostRegister unavailable")
+	})
+	t.Run("a failed registration is an error and nothing is recorded", func(t *testing.T) {
+		d, f := newInstalledDriver(t)
+		f.fail["HipHostRegister"] = 7
+		_, err := d.MapHost(make([]byte, 8))
+		assert.ErrorContains(t, err, "code 7")
+		assert.Empty(t, d.mappedHost)
+	})
+	t.Run("no device address unregisters the range again", func(t *testing.T) {
+		d, f := newInstalledDriver(t)
+		f.hostVA = 0
+		_, err := d.MapHost(make([]byte, 8))
+		assert.ErrorContains(t, err, "hipHostGetDevicePointer")
+		assert.Equal(t, 1, f.count("HipHostUnregister"))
+		assert.Empty(t, d.mappedHost)
+	})
+}
+
+func TestDriver_UnmapHost(t *testing.T) {
+	t.Run("unregisters a mapped range once", func(t *testing.T) {
+		d, f := newInstalledDriver(t)
+		f.hostVA = 0x7000
+		ptr, err := d.MapHost(make([]byte, 64))
+		require.NoError(t, err)
+		require.NoError(t, d.UnmapHost(ptr))
+		assert.Equal(t, 1, f.count("HipHostUnregister"))
+		assert.Empty(t, d.mappedHost)
+		assert.ErrorContains(t, d.UnmapHost(ptr), "was not mapped")
+	})
+	t.Run("nil is a no-op", func(t *testing.T) {
+		d, _ := newInstalledDriver(t)
+		assert.NoError(t, d.UnmapHost(nil))
+	})
+	t.Run("a device allocation is not unregistered", func(t *testing.T) {
+		d, f := newInstalledDriver(t)
+		assert.ErrorContains(t, d.UnmapHost(RocmDevicePtr{addr: 0x9000, size: 8}), "was not mapped")
+		assert.Equal(t, 0, f.count("HipHostUnregister"))
+	})
+	t.Run("a failed unregistration is an error", func(t *testing.T) {
+		d, f := newInstalledDriver(t)
+		f.hostVA = 0x7000
+		ptr, err := d.MapHost(make([]byte, 64))
+		require.NoError(t, err)
+		f.fail["HipHostUnregister"] = 5
+		assert.ErrorContains(t, d.UnmapHost(ptr), "code 5")
+	})
+}

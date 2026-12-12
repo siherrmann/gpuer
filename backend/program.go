@@ -494,11 +494,12 @@ func (r *Rec) Build(arena *Arena) (*Program, error) {
 	return fail(fmt.Errorf("driver %s has no compiled execution path (StreamGraphCapturer / ICBCapturer)", drv.Name()))
 }
 
-// captureOps runs the op list for an ICB capture: like RunEager, but it refuses an op that recorded no dispatch. An
-// indirect command buffer holds exactly the dispatches the capture saw, so an op that reaches the device by any other
-// route -- a vendor library encoding on its own command buffer (Metal's MPS GEMM), a blit, host work in a Do closure --
-// would be missing from the replay while the capture itself succeeded, and the program would silently compute something
-// else than its op list says. A driver that cannot count its dispatches (CaptureDispatchCounter) gets no such check.
+// captureOps runs the op list for a capture: like RunEager, but it refuses an op that recorded no dispatch. A compiled
+// program holds exactly what the capture saw -- the dispatches of an indirect command buffer, the nodes of a stream
+// graph -- so an op that reaches the device by any other route (a vendor library encoding on its own command buffer,
+// as Metal's MPS GEMM does, a blit outside the ICB, host work in a Do closure) would be missing from the replay while
+// the capture itself succeeded, and the program would silently compute something else than its op list says. A driver
+// that cannot count what it captured (CaptureDispatchCounter) gets no such check.
 func (p *Program) captureOps(drv GPUDriver) error {
 	cnt, _ := drv.(CaptureDispatchCounter)
 	for i := range p.ops {
@@ -619,9 +620,9 @@ type ICBCapturer interface {
 	CaptureICB(stream Stream, resources []DevicePtr, record func() error) (CapturedGraph, error)
 }
 
-// CaptureDispatchCounter is implemented by an ICBCapturer that can say how many dispatches the capture in progress has
-// recorded, which is what lets Build name the op that recorded none (see Program.captureOps). Outside a capture it
-// returns 0.
+// CaptureDispatchCounter is implemented by an ICBCapturer or StreamGraphCapturer that can say how many dispatches (ICB
+// commands, graph nodes) the capture in progress has recorded, which is what lets Build name the op that recorded none
+// (see Program.captureOps). Outside a capture it returns 0.
 type CaptureDispatchCounter interface {
 	CapturedDispatches() int
 }

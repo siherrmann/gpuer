@@ -47,6 +47,16 @@ type PinnedAllocator interface {
 	FreePinned(host []byte) error
 }
 
+// HostMapper is an optional driver capability: it makes a page-aligned range of host memory that the caller owns (a
+// shared file mapping) addressable by kernels in place, so writes through the returned pointer land in that memory.
+// Unlike PinHost the range is given back before the driver closes, so the caller can unmap the memory again.
+type HostMapper interface {
+	// MapHost returns the device address kernels use to read and write host in place.
+	MapHost(host []byte) (DevicePtr, error)
+	// UnmapHost releases a pointer returned by MapHost; the host memory stays the caller's.
+	UnmapHost(dev DevicePtr) error
+}
+
 // AllocHostBuffer returns n bytes of host memory suitable as a DMA staging buffer, and a function that releases it.
 // Drivers with a PinnedAllocator hand out driver-owned pinned memory (returned to the runtime by free); otherwise the
 // buffer is a Go slice registered with PinHost when the driver is an AsyncCopier (kept alive until the driver is

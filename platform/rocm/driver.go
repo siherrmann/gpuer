@@ -117,8 +117,10 @@ type Driver struct {
 	pinned     map[unsafe.Pointer]uintptr // host ranges registered by PinHost -> their GPU VA
 	streams    map[uintptr]struct{}       // streams from CreateStream not yet destroyed (Close destroys the rest)
 	hostAllocs map[unsafe.Pointer]uintptr // ranges from AllocPinned (hipHostMalloc) -> size, freed on Close
+	mappedHost map[uintptr]unsafe.Pointer // GPU VA of a range from MapHost -> its host address, until UnmapHost
 
 	execStream backend.Stream // stream planned buffers run on when the caller passes none (see planStream)
+	capStream  uintptr        // the stream CaptureStream is recording, 0 outside it (see CapturedDispatches)
 }
 
 func NewDriver() *Driver {

@@ -183,6 +183,99 @@ __device__ __forceinline__ void mg_rope_neox_op(
     }
 }
 
+// Rows rotated per step by mg_rope_rows_op: their loads are all issued before the first sin/cos and store.
+#define MG_ROPE_ROWS 4
+
+// RoPE (adjacent pairs or neox) of the rows row0, row0 + rowStep, .. < rows by a grid-stride over the (head, pair) items:
+// each item computes its frequency divisor once and rotates MG_ROPE_ROWS rows per step with all their loads issued first.
+// q: [rows, nHeads, headDim] f32 read/write; k: [rows, nKVHeads, headDim] f32 read/write or null; nHeads, nKVHeads, headDim: shape; rotaryDim: rotated dims (neox: <= 0 = headDim); neox: split-half pairs instead of adjacent pairs; batchedDecode, seqPos, tokenPos: row bt's position is seqPos[bt] (or tokenPos without seqPos) in batched decode, else tokenPos + bt; row0, rowStep, rows: the rows of this thread; theta: frequency base; threadId, threadsPerGrid: grid-stride position and width.
+// Launch: 1D grid-stride over (head, pair); the caller spreads the rows over grid.y.
+// Same expressions as mg_rope_pairwise_op / mg_rope_neox_op, so a row gives the same bits alone and in a batch.
+__device__ __forceinline__ void mg_rope_rows_op(
+    float* q,
+    float* k,
+    int nHeads,
+    int nKVHeads,
+    int headDim,
+    int rotaryDim,
+    bool neox,
+    bool batchedDecode,
+    const int* seqPos,
+    int tokenPos,
+    unsigned int row0,
+    unsigned int rowStep,
+    unsigned int rows,
+    float theta,
+    unsigned int threadId,
+    unsigned int threadsPerGrid
+) {
+    if (neox && rotaryDim <= 0) rotaryDim = headDim;
+    unsigned int halfRot = (unsigned int)rotaryDim / 2;
+    unsigned int totalThreads = (unsigned int)nHeads * halfRot;
+    size_t qRow = (size_t)nHeads * (size_t)headDim;
+    size_t kRow = (size_t)nKVHeads * (size_t)headDim;
+    unsigned int second = neox ? (unsigned int)headDim / 2 : 1u;
+    for (unsigned int id = threadId; id < totalThreads; id += threadsPerGrid) {
+        unsigned int headIdx = id / halfRot;
+        unsigned int i = id % halfRot;
+        float denom = powf(theta, (float)(2 * i) / (float)rotaryDim);
+        unsigned int off = headIdx * (unsigned int)headDim + (neox ? i : 2 * i);
+        bool hasK = k != nullptr && nKVHeads > 0 && headIdx < (unsigned int)nKVHeads;
+        unsigned int bt = row0;
+        for (; bt + (MG_ROPE_ROWS - 1) * rowStep < rows; bt += MG_ROPE_ROWS * rowStep) {
+            float c[MG_ROPE_ROWS], sn[MG_ROPE_ROWS], x1[MG_ROPE_ROWS], x2[MG_ROPE_ROWS], y1[MG_ROPE_ROWS], y2[MG_ROPE_ROWS];
+#pragma unroll
+            for (unsigned int r = 0; r < MG_ROPE_ROWS; ++r) {
+                float* qr = q + (size_t)(bt + r * rowStep) * qRow + off;
+                x1[r] = qr[0];
+                x2[r] = qr[second];
+                if (hasK) {
+                    float* kr = k + (size_t)(bt + r * rowStep) * kRow + off;
+                    y1[r] = kr[0];
+                    y2[r] = kr[second];
+                }
+            }
+#pragma unroll
+            for (unsigned int r = 0; r < MG_ROPE_ROWS; ++r) {
+                unsigned int row = bt + r * rowStep;
+                int pos = batchedDecode ? (seqPos ? seqPos[row] : tokenPos) : tokenPos + (int)row;
+                float freq = (float)pos / denom;
+                c[r] = cosf(freq);
+                sn[r] = sinf(freq);
+            }
+#pragma unroll
+            for (unsigned int r = 0; r < MG_ROPE_ROWS; ++r) {
+                float* qr = q + (size_t)(bt + r * rowStep) * qRow + off;
+                qr[0]      = x1[r] * c[r] - x2[r] * sn[r];
+                qr[second] = x1[r] * sn[r] + x2[r] * c[r];
+                if (hasK) {
+                    float* kr = k + (size_t)(bt + r * rowStep) * kRow + off;
+                    kr[0]      = y1[r] * c[r] - y2[r] * sn[r];
+                    kr[second] = y1[r] * sn[r] + y2[r] * c[r];
+                }
+            }
+        }
+        for (; bt < rows; bt += rowStep) {
+            int pos = batchedDecode ? (seqPos ? seqPos[bt] : tokenPos) : tokenPos + (int)bt;
+            float freq = (float)pos / denom;
+            float cv = cosf(freq);
+            float sv = sinf(freq);
+            float* qr = q + (size_t)bt * qRow + off;
+            float a = qr[0];
+            float b = qr[second];
+            qr[0]      = a * cv - b * sv;
+            qr[second] = a * sv + b * cv;
+            if (hasK) {
+                float* kr = k + (size_t)bt * kRow + off;
+                float ka = kr[0];
+                float kb = kr[second];
+                kr[0]      = ka * cv - kb * sv;
+                kr[second] = ka * sv + kb * cv;
+            }
+        }
+    }
+}
+
 // Shared body of rope_pairwise_kernel and its ICB twin: RoPE mode 0 (adjacent) or 1 (neox) for one token or a batch of rows.
 // q, k: see rope_pairwise_kernel; tokenPosPtr: state block, [0] = token position, [3] = active rows (null = position 0, 1 row); numHeads, numKVHeads, headDim, theta, rotDim: rotation shape; mode: low byte 0 pairwise / 1 neox, bit 8 = batched decode; seqPos: [rows] i32 per-row positions or null.
 // Launch: 1D grid-stride over (head, pair); grid.y strides the rows (row bt: seqPos[bt] when batched decode, else tokenPos + bt).
@@ -214,22 +307,8 @@ __device__ __forceinline__ void mg_rope_pairwise_entry(
                          nullptr, 0, 0, 0, false);
         }
     } else {
-        for (unsigned int bt = blockIdx.y; bt < activeBatch; bt += gridDim.y) {
-            float* qBatch = q + (size_t)bt * (size_t)numHeads * (size_t)headDim;
-            float* kBatch = (k != nullptr) ? (k + (size_t)bt * (size_t)numKVHeads * (size_t)headDim) : nullptr;
-            int posB;
-            if (batchedDecode) {
-                posB = seqPos ? seqPos[bt] : (int)tokenPos;
-            } else {
-                posB = (int)tokenPos + (int)bt;
-            }
-            if (ropeMode == 0) {
-                mg_rope_pairwise_op(qBatch, kBatch, (int)numHeads, (int)numKVHeads, (int)headDim, (int)rotDim, posB, theta, globalThreadId, threadsPerGrid);
-            } else {
-                mg_rope_neox_op(qBatch, kBatch, (int)numHeads, (int)numKVHeads, (int)headDim, (int)rotDim, posB, theta, globalThreadId, threadsPerGrid,
-                             nullptr, 0, 0, 0, false);
-            }
-        }
+        mg_rope_rows_op(q, k, (int)numHeads, (int)numKVHeads, (int)headDim, (int)rotDim, ropeMode != 0, batchedDecode, seqPos,
+                        (int)tokenPos, blockIdx.y, gridDim.y, activeBatch, theta, globalThreadId, threadsPerGrid);
     }
 }
 

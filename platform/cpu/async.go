@@ -16,6 +16,7 @@ import (
 //     EventElapsedMs is the wall time between the two RecordEvent calls.
 //   - StreamGraphCapturer: a "captured graph" is the recording function itself; Launch replays it (the CPU analogue of the
 //     registry replay that stands in for ICB execution, see runPlanned).
+//   - HostMapper: the kernels address host memory directly, so a mapped range is the range itself.
 //
 // NOT implemented, on purpose (a caller treats absence as "unified memory, nothing to budget"): backend.MemoryInfoer and
 // backend.PinnedAllocator. Reporting host RAM as device memory would make the VRAM-budgeting callers (expert cache, weight arena,
@@ -25,7 +26,19 @@ import (
 var (
 	_ backend.AsyncCopier         = (*Driver)(nil)
 	_ backend.StreamGraphCapturer = (*Driver)(nil)
+	_ backend.HostMapper          = (*Driver)(nil)
 )
+
+// MapHost wraps host as a device pointer: the CPU kernels address host memory directly.
+func (d *Driver) MapHost(host []byte) (backend.DevicePtr, error) {
+	if len(host) == 0 {
+		return nil, fmt.Errorf("MapHost: empty host range")
+	}
+	return WrapBytes(host), nil
+}
+
+// UnmapHost has nothing to release: MapHost took no driver resource.
+func (d *Driver) UnmapHost(dev backend.DevicePtr) error { return nil }
 
 var (
 	eventMu    sync.Mutex

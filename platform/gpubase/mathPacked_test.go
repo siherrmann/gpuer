@@ -198,11 +198,19 @@ func TestMathEngineBase_DisentangledAttentionPacked(t *testing.T) {
 	})
 
 	t.Run("wave kernel head dim limits", func(t *testing.T) {
-		for _, hd := range []int{48, 160} {
+		for _, hd := range []int{0, 160} {
 			d := newRecDriver(t)
 			assert.ErrorContains(t, run(engineWith(t, d, wave), d, plainLay(50), hd), "head dim")
 			assert.Empty(t, d.recorded())
 		}
+	})
+
+	t.Run("wave kernel serves a head dim that is not a multiple of 32", func(t *testing.T) {
+		d := newRecDriver(t)
+		require.NoError(t, run(engineWith(t, d, wave), d, plainLay(50), 30))
+		ls := d.recorded()
+		require.Len(t, ls, 1)
+		assert.Equal(t, wave, ls[0].name)
 	})
 
 	t.Run("sequence too long for shared memory", func(t *testing.T) {

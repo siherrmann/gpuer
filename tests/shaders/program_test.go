@@ -216,19 +216,18 @@ func TestNewRec(t *testing.T) {
 		assert.Equal(t, eagerC, h.DownloadFloats(t, dCOut, hd))
 	})
 
-	t.Run("an op that reaches the device outside a kernel launch is refused", func(t *testing.T) {
-		// MatMul's vendor-library path (MPSMatrixMultiplication) encodes on a
-		// command buffer of its own, so the capture sees no dispatch for it.
-		// Dropping it would leave a program that quietly computes something
-		// else than its op list says, so the build fails and names the op.
+	t.Run("an op that records nothing on the device is refused", func(t *testing.T) {
+		// Host work in a Do closure runs once while the program is captured and
+		// never at replay, on every compiled form (ICB, stream graph). Dropping
+		// it would leave a program that quietly computes something else than
+		// its op list says, so the build fails and names the op.
 		rec := backend.NewRec(h.MathEng, h.Ctx)
-		w := rec.Ext(h.AllocAndUploadFloats(t, harness.GenerateRandomFloats(3, encDim*encDim, -0.06, 0.06)))
-		out := rec.Buf(int64(encTokens*encDim) * 4)
-		rec.Call("MatMul", rec.Ext(x), w, out, encTokens, encDim, encDim, false, false)
+		in := rec.Ext(x)
+		rec.Do("HostScale", []backend.Slot{in}, func(*backend.Env) error { return nil })
 		require.NoError(t, rec.Err())
 		_, err := rec.Build(arena)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "recorded no dispatch")
-		assert.Contains(t, err.Error(), "MatMul")
+		assert.Contains(t, err.Error(), "HostScale")
 	})
 }

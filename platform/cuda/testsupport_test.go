@@ -320,15 +320,17 @@ func newTestManager(t *testing.T) (backend.MemoryManager, *Driver, *fakeCuda) {
 type fakeGraph struct {
 	begins, ends, inst, launches, execDestroys, graphDestroys int
 	lastLaunchStream                                          uintptr
+	nodes                                                     uintptr   // what cuGraphGetNodes reports
+	infoStreams                                               []uintptr // streams cuStreamGetCaptureInfo was asked about
 	beginRes, endRes, instRes, launchRes                      int32
 }
 
 func installFakeGraph(t *testing.T) *fakeGraph {
 	t.Helper()
 	g := &fakeGraph{}
-	oB, oE, oI, oL, oXD, oGD, oErr := cuStreamBeginCapture, cuStreamEndCapture, cuGraphInstantiateWithFlags, cuGraphLaunch, cuGraphExecDestroy, cuGraphDestroy, capErr
+	oB, oE, oI, oL, oXD, oGD, oInfo, oNodes, oErr := cuStreamBeginCapture, cuStreamEndCapture, cuGraphInstantiateWithFlags, cuGraphLaunch, cuGraphExecDestroy, cuGraphDestroy, cuStreamGetCaptureInfo, cuGraphGetNodes, capErr
 	t.Cleanup(func() {
-		cuStreamBeginCapture, cuStreamEndCapture, cuGraphInstantiateWithFlags, cuGraphLaunch, cuGraphExecDestroy, cuGraphDestroy, capErr = oB, oE, oI, oL, oXD, oGD, oErr
+		cuStreamBeginCapture, cuStreamEndCapture, cuGraphInstantiateWithFlags, cuGraphLaunch, cuGraphExecDestroy, cuGraphDestroy, cuStreamGetCaptureInfo, cuGraphGetNodes, capErr = oB, oE, oI, oL, oXD, oGD, oInfo, oNodes, oErr
 		capOnce = sync.Once{}
 	})
 	capOnce = sync.Once{}
@@ -344,6 +346,12 @@ func installFakeGraph(t *testing.T) *fakeGraph {
 	}
 	cuGraphExecDestroy = func(exec uintptr) int32 { g.execDestroys++; return 0 }
 	cuGraphDestroy = func(graph uintptr) int32 { g.graphDestroys++; return 0 }
+	cuStreamGetCaptureInfo = func(stream uintptr, status *int32, id *uint64, graph *uintptr, deps *uintptr, n *uintptr) int32 {
+		g.infoStreams = append(g.infoStreams, stream)
+		*graph = 0x7000
+		return 0
+	}
+	cuGraphGetNodes = func(graph uintptr, nodes *uintptr, n *uintptr) int32 { *n = g.nodes; return 0 }
 	return g
 }
 

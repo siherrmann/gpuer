@@ -394,6 +394,13 @@ func vec4Spec(kernel string, call func(e *MathEngineBase, ctx backend.DriverCont
 	}
 }
 
+// scalarSpec describes an in/out op over 4000 elements launched one thread per element.
+func scalarSpec(kernel string, call func(e *MathEngineBase, ctx backend.DriverContext, in, out backend.DevicePtr, n int) error) opSpec {
+	s := vec4Spec(kernel, call)
+	s.grid = [3]int{16, 1, 1}
+	return s
+}
+
 // vec1Spec describes an in/out op over 1000 elements, one per thread.
 func vec1Spec(kernel string, nargs int, call func(e *MathEngineBase, ctx backend.DriverContext, p []backend.DevicePtr) error) opSpec {
 	return opSpec{

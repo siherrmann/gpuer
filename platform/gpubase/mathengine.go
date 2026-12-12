@@ -409,7 +409,7 @@ func (e *MathEngineBase) SwiGLU(ctx backend.DriverContext, gate, up, out backend
 	if fn == nil {
 		return errors.New("swiglu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, (numElements+3)/4, gate, up, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, gate, up, out, int32(numElements))
 }
 
 func (e *MathEngineBase) GeGLU(ctx backend.DriverContext, gate, up, out backend.DevicePtr, numElements int) error {
@@ -417,7 +417,7 @@ func (e *MathEngineBase) GeGLU(ctx backend.DriverContext, gate, up, out backend.
 	if fn == nil {
 		return errors.New("geglu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, (numElements+3)/4, gate, up, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, gate, up, out, int32(numElements))
 }
 
 func (e *MathEngineBase) ResidualAdd(ctx backend.DriverContext, accum, residual backend.DevicePtr, size int) error {
@@ -581,7 +581,7 @@ func (e *MathEngineBase) GELU(ctx backend.DriverContext, in, out backend.DeviceP
 	if fn == nil {
 		return errors.New("gelu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements))
 }
 
 func (e *MathEngineBase) GELUTanh(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -589,7 +589,7 @@ func (e *MathEngineBase) GELUTanh(ctx backend.DriverContext, in, out backend.Dev
 	if fn == nil {
 		return errors.New("gelu_tanh kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements))
 }
 
 func (e *MathEngineBase) QuickGELU(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -643,8 +643,14 @@ func (e *MathEngineBase) Conv2D(ctx backend.DriverContext, in, weight, bias, out
 	}
 	outW := (inW+2*pW-kW)/sW + 1
 	outH := (inH+2*pH-kH)/sH + 1
-	return e.Driver.LaunchKernel(fn, (outW+15)/16, (outH+15)/16, outChan*batch, 16, 16, 1, 0, ctx.Stream, in, weight, bias, out, int32(batch), int32(inChan), int32(outChan), int32(inH), int32(inW), int32(kH), int32(kW), int32(sH), int32(sW), int32(pH), int32(pW))
+	// The grid core/engine/compile.compileConv2D writes for the same kernel: 8 x 8 outputs by 4 tiles of conv2DOCTile
+	// output channels per block, so the eager and the compiled convolution are the same reduction.
+	ocTiles := (outChan + conv2DOCTile - 1) / conv2DOCTile
+	return e.Driver.LaunchKernel(fn, (outW+7)/8, (outH+7)/8, (batch*ocTiles+3)/4, 8, 8, 4, 0, ctx.Stream, in, weight, bias, out, int32(batch), int32(inChan), int32(outChan), int32(inH), int32(inW), int32(kH), int32(kW), int32(sH), int32(sW), int32(pH), int32(pW))
 }
+
+// conv2DOCTile is the number of output channels one conv2d_kernel thread computes (MG_CONV_OC_TILE of the shaders).
+const conv2DOCTile = 8
 
 func (e *MathEngineBase) DepthwiseConv2D(ctx backend.DriverContext, in, weight, bias, out backend.DevicePtr, channels, inH, inW, kH, kW, sH, sW, padTop, padLeft, outH, outW int) error {
 	fn := e.getKernel(backend.KERNEL_DEPTHWISE_CONV2D)

@@ -268,6 +268,21 @@ extern "C" __global__ void qsa_select_kernel(
     if (threadIdx.x == 0) { sel[2 * r] = thr; sel[2 * r + 1] = lo; }
 }
 
+// The key policy of mg_fd_walk (attention) for the QSA selection: a key in a complete group g < complete attends only
+// when g passes the row's selection (thr, tie); the tail after the last complete group always attends.
+// rowScores: [stride] f32 the row's group scores; groupSize: positions per group; complete: complete groups; thr, tie: the row's selection.
+struct MgFdQSAKeys {
+    const float* rowScores;
+    int groupSize, complete;
+    unsigned int thr, tie;
+    __device__ __forceinline__ bool sees(int s) const {
+        const int g = s / groupSize;
+        return g >= complete || mg_qsa_taken(rowScores[g], (unsigned int)g, thr, tie);
+    }
+    __device__ __forceinline__ float bias(int s, unsigned int lane) const { return 0.0f; }
+    __device__ __forceinline__ bool masks() const { return false; }
+};
+
 // Batched split-KV decode attention restricted to the keys the QSA indexer selected, partial pass: as flash_decode_partial_kernel, but a key in a complete group g < (pos + 1) / groupSize attends only when g passes the row's selection; the tail after the last complete group always attends. UNIT is 1 for fp32 rows (T = float) and 32 for quantized blocks.
 // q: [B, nHeads, headDim] f32 read; kCache, vCache: K/V rows read; partials: [B * nHeads * MG_FA_MAX_SPLITS, headDim + 2] f32 write; state: u32 state block read; scores: [B, stride] f32 read; sel: [B, 2] u32 read; pB, pNHeads, pNKVHeads, pHeadDim: shape; pWindowSize: sliding window (0 = none); pScale: score scale; pSoftcap: unused (0); pCircularWindow: ring length (0 = linear); pStride: groups per row of scores; pGroupSize: positions per group; seqPos: [B] i32 per-row positions.
 // Launch: 1D, any block count, block size a multiple of 32; one 32-lane group per (row, head, split) grid-strided.
@@ -324,58 +339,18 @@ __device__ __forceinline__ void mg_fd_partial_qsa(
         const float* rowScores = scores + (size_t)bt * stride;
         unsigned int thr = sel[2 * bt], tie = sel[2 * bt + 1];
 
-        const float4* qVec4 = (const float4*)(q + (size_t)bh * (size_t)hd);
         float* pOut = partials + (size_t)(bh * nSplits + sp) * (size_t)pstride;
         size_t kvHeadStride = (circularWindow != 0u) ? (size_t)circularWindow : (size_t)maxSeqLen;
         size_t kvSeqBase = (size_t)b * perSeq + ((size_t)kvHead * kvHeadStride) * (size_t)unitsPerRow;
 
-        float m = -1e30f;
-        float l = 0.0f;
-        float oLocal[16];
-#pragma unroll
-        for (int i = 0; i < 16; i++) oLocal[i] = 0.0f;
-
-        for (int s = s0; s < s1; s++) {
-            int g = s / (int)groupSize;
-            if (g < complete && !mg_qsa_taken(rowScores[g], (unsigned int)g, thr, tie)) continue;
-            int slot = (circularWindow != 0u) ? (s % (int)circularWindow) : s;
-            const T* kRow = kCache + kvSeqBase + (size_t)slot * (size_t)unitsPerRow;
-            const T* vRow = vCache + kvSeqBase + (size_t)slot * (size_t)unitsPerRow;
-
-            float part = 0.0f;
-            for (int d4 = (int)simdLane; d4 < hd4; d4 += 32) {
-                part += mg_attn_dot4(qVec4[d4], mg_qsa_load4(kRow, d4));
-            }
-            float score = mg_attn_simd_sum(part) * scale;
-
-            float nm = fmaxf(m, score);
-            float alpha = expf(m - nm);
-            float beta = expf(score - nm);
-            l = l * alpha + beta;
-            m = nm;
-#pragma unroll
-            for (int i4 = 0; i4 < 4; i4++) {
-                int d4 = (int)simdLane + i4 * 32;
-                if (d4 >= hd4) continue;
-                float4 vv = mg_qsa_load4(vRow, d4);
-                oLocal[i4 * 4 + 0] = oLocal[i4 * 4 + 0] * alpha + beta * vv.x;
-                oLocal[i4 * 4 + 1] = oLocal[i4 * 4 + 1] * alpha + beta * vv.y;
-                oLocal[i4 * 4 + 2] = oLocal[i4 * 4 + 2] * alpha + beta * vv.z;
-                oLocal[i4 * 4 + 3] = oLocal[i4 * 4 + 3] * alpha + beta * vv.w;
-            }
-        }
-
-        if (simdLane == 0) { pOut[0] = m; pOut[1] = l; }
-#pragma unroll
-        for (int i4 = 0; i4 < 4; i4++) {
-            int d4 = (int)simdLane + i4 * 32;
-            if (d4 >= hd4) continue;
-            int dBase = d4 * 4;
-            pOut[2 + dBase + 0] = oLocal[i4 * 4 + 0];
-            pOut[2 + dBase + 1] = oLocal[i4 * 4 + 1];
-            pOut[2 + dBase + 2] = oLocal[i4 * 4 + 2];
-            pOut[2 + dBase + 3] = oLocal[i4 * 4 + 3];
-        }
+        float m, l;
+        float4 o[4];
+        const auto kv = mg_fd_kv(kCache + kvSeqBase, vCache + kvSeqBase, unitsPerRow);
+        const MgFdQSAKeys keys = {rowScores, (int)groupSize, complete, thr, tie};
+        mg_fd_walk<8>(kv, keys, q + (size_t)bh * (size_t)hd, hd4, s0, s1, (int)circularWindow, scale, 0.0f, simdLane, m, l, o);
+        // A split whose keys are all unselected keeps l = 0; its m must read as empty for the merge.
+        if (l == 0.0f) m = -1e30f;
+        mg_fd_store_record(pOut, hd4, s0, s1, m, l, o, simdLane);
     }
 }
 

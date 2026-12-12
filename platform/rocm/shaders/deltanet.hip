@@ -33,6 +33,22 @@ __device__ __forceinline__ void mg_causal_conv1d_silu_op(
     const float* hist = history + (size_t)b * convDim * (kernelSize - 1);
 
     float sum = 0.0f;
+    if (kernelSize == 4 && p - p0 >= 3 && p - p0 < rowsPerSeq) {
+        // Every tap inside this tile (all but a tile's first rows, Qwen3.5's kernel of 4): no history, no branches,
+        // the four loads issued together; the products are summed in the order of the loop below.
+        size_t base = (size_t)(tileStartRow + (p - 3 - p0)) * (size_t)convDim + (size_t)c;
+        float x0 = mixedIn[base];
+        float x1 = mixedIn[base + (size_t)convDim];
+        float x2 = mixedIn[base + 2 * (size_t)convDim];
+        float x3 = mixedIn[base + 3 * (size_t)convDim];
+        const float* w = convWeight + (size_t)c * 4;
+        sum = x0 * w[0];
+        sum += x1 * w[1];
+        sum += x2 * w[2];
+        sum += x3 * w[3];
+        mixedOut[(size_t)r * (size_t)convDim + (size_t)c] = sum / (1.0f + expf(-sum));
+        return;
+    }
     for (int kk = 0; kk < kernelSize; kk++) {
         int pTap = p - (kernelSize - 1) + kk;
         int localOff = pTap - p0;
@@ -167,6 +183,14 @@ extern "C" __global__ void causal_conv1d_update_history_icb_kernel(
     mg_causal_conv1d_update_history_op(mixedIn, history, *pConvDim, *pKernelSize, *pRowsPerSeq, *pBatchB, seqPos, gid);
 }
 
+// mg_dn_sum32 sums s over a 32-lane group with a butterfly, every lane gets the total.
+__device__ __forceinline__ float mg_dn_sum32(float s) {
+    for (int off = 16; off > 0; off >>= 1) {
+        s += __shfl_xor(s, off, 32);
+    }
+    return s;
+}
+
 // Per-head L2 normalisation without a learnable weight: x *= 1/sqrt(sum(x^2) + eps) (not RMSNorm's mean); one 32-lane group per (token, head) row.
 // qk: [seqLen, numHeads, headDim] f32 read/write (Q and K are separate calls); seqLen, numHeads, headDim: shape; eps: epsilon.
 // Launch: any 1D grid of blocks (rows strided over the grid), a 32-lane group per row.
@@ -181,6 +205,42 @@ __device__ __forceinline__ void mg_l2norm_qk_op(
     unsigned numGroups = gridDim.x;
     unsigned laneId = threadIdx.x & 31u;
     unsigned totalRows = seqLen * numHeads;
+    if (headDim == 128u) {
+        // Four rows per step with all their loads issued first (a group walks totalRows / numGroups rows, 8 at a
+        // prefill tile); per row the same sums in the same order as the general loop below.
+        unsigned row = groupId;
+        size_t stride = (size_t)numGroups * 128u;
+        for (; row + 3u * numGroups < totalRows; row += 4u * numGroups) {
+            float* v0 = qk + (size_t)row * 128u + laneId;
+            float* v1 = v0 + stride;
+            float* v2 = v1 + stride;
+            float* v3 = v2 + stride;
+            float a0 = v0[0], a1 = v0[32], a2 = v0[64], a3 = v0[96];
+            float b0 = v1[0], b1 = v1[32], b2 = v1[64], b3 = v1[96];
+            float c0 = v2[0], c1 = v2[32], c2 = v2[64], c3 = v2[96];
+            float d0 = v3[0], d1 = v3[32], d2 = v3[64], d3 = v3[96];
+            float s0 = a0 * a0; s0 += a1 * a1; s0 += a2 * a2; s0 += a3 * a3;
+            float s1 = b0 * b0; s1 += b1 * b1; s1 += b2 * b2; s1 += b3 * b3;
+            float s2 = c0 * c0; s2 += c1 * c1; s2 += c2 * c2; s2 += c3 * c3;
+            float s3 = d0 * d0; s3 += d1 * d1; s3 += d2 * d2; s3 += d3 * d3;
+            float n0 = 1.0f / sqrtf(mg_dn_sum32(s0) + eps);
+            float n1 = 1.0f / sqrtf(mg_dn_sum32(s1) + eps);
+            float n2 = 1.0f / sqrtf(mg_dn_sum32(s2) + eps);
+            float n3 = 1.0f / sqrtf(mg_dn_sum32(s3) + eps);
+            v0[0] = a0 * n0; v0[32] = a1 * n0; v0[64] = a2 * n0; v0[96] = a3 * n0;
+            v1[0] = b0 * n1; v1[32] = b1 * n1; v1[64] = b2 * n1; v1[96] = b3 * n1;
+            v2[0] = c0 * n2; v2[32] = c1 * n2; v2[64] = c2 * n2; v2[96] = c3 * n2;
+            v3[0] = d0 * n3; v3[32] = d1 * n3; v3[64] = d2 * n3; v3[96] = d3 * n3;
+        }
+        for (; row < totalRows; row += numGroups) {
+            float* v0 = qk + (size_t)row * 128u + laneId;
+            float a0 = v0[0], a1 = v0[32], a2 = v0[64], a3 = v0[96];
+            float s0 = a0 * a0; s0 += a1 * a1; s0 += a2 * a2; s0 += a3 * a3;
+            float n0 = 1.0f / sqrtf(mg_dn_sum32(s0) + eps);
+            v0[0] = a0 * n0; v0[32] = a1 * n0; v0[64] = a2 * n0; v0[96] = a3 * n0;
+        }
+        return;
+    }
     for (unsigned row = groupId; row < totalRows; row += numGroups) {
         float* v = qk + (size_t)row * (size_t)headDim;
         float sumSq = 0.0f;
@@ -188,10 +248,7 @@ __device__ __forceinline__ void mg_l2norm_qk_op(
             float x = v[i];
             sumSq += x * x;
         }
-        for (int off = 16; off > 0; off >>= 1) {
-            sumSq += __shfl_xor(sumSq, off, 32);
-        }
-        float invNorm = 1.0f / sqrtf(sumSq + eps);
+        float invNorm = 1.0f / sqrtf(mg_dn_sum32(sumSq) + eps);
         for (unsigned i = laneId; i < headDim; i += 32) {
             v[i] = v[i] * invNorm;
         }
@@ -249,86 +306,204 @@ __device__ __forceinline__ float mg_dn_tg_sum(float v, unsigned tid, unsigned tg
     return total;
 }
 
-// Gated delta rule scan for headDim == 128 == blockDim.x: thread tid owns state column tid and keeps its 128 entries in registers for every row of the tile (state loaded and stored once), bit-identical to mg_gated_delta_rule_op.
-// Arguments as mg_gated_delta_rule_op (headDim fixed at 128).
-// Launch: batchB*numVHeads blocks of 128 threads.
-__device__ __forceinline__ void mg_gated_delta_rule_r128_op(
-    float* state, const float* q, const float* k, const float* v, const float* betaRaw, const float* alphaRaw,
+// Rows per chunk of the chunked gated delta rule (mg_gated_delta_rule_chunk) over multi-row tiles.
+#define MG_DN_CHUNK 8
+// Floats of the gated delta rule's shared scratch: the chunked form's staged rows and Gram matrices
+// (2*C*(128+4) + 2*C*C + 6*C = 2288 at C = 8), or the per-row form's q, k (MG_DN_MAX_HEAD_DIM each), block sums
+// (MG_DN_MAX_THREADS) and group partials (32) = 2080.
+#define MG_DN_SCRATCH 2288
+
+// mg_dn_dot4 is the dot product of two float4s.
+__device__ __forceinline__ float mg_dn_dot4(float4 a, float4 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+}
+
+// gated_delta_rule_kernel for headDim == HD == blockDim.x, C rows at a time (the chunked form of the recurrence): with
+// G_t the product of the decays of chunk rows 0..t and S0 the state before the chunk,
+//   kvMem_t = G_t S0^T k_t + sum_{j<t} (G_t/G_j)(k_j.k_t) delta_j,   delta_t = beta_t (v_t - kvMem_t),
+//   out_t   = G_t S0^T q_t + sum_{j<=t} (G_t/G_j)(k_j.q_t) delta_j,  S = G_C S0 + sum_j (G_C/G_j) k_j (x) delta_j,
+// so the state is read twice and written once per chunk instead of per row, and a column needs C accumulators instead
+// of its HD state entries in registers (which spilled). Thread c owns state column c; the C x C decay-weighted Gram
+// matrices are formed once per chunk by the 32-lane groups. G_t/G_j = exp(sum of the log decays of rows j+1..t), at
+// most 1. Padding rows get beta 0 and log decay 0 (no effect on the state), their output follows the per-row form's
+// rule. Same arithmetic as the per-row form up to rounding, in a fixed order (deterministic).
+// Arguments as mg_gated_delta_rule_op; stateHead: this (sequence, head)'s state; dtB, aSsm: this head's dtBias and
+// ssmA; rowBase: its first row; vHead, kHead: its heads; tid: thread in block; tg: MG_DN_SCRATCH floats of shared
+// memory, 16-byte aligned.
+// Launch: called by every thread of a block of HD threads.
+template <unsigned HD, unsigned C>
+__device__ __forceinline__ void mg_gated_delta_rule_chunk(
+    float* stateHead, const float* q, const float* k, const float* v, const float* betaRaw, const float* alphaRaw,
     const float* z, const float* normWeight, float* out, unsigned rowsPerSeq, unsigned numVHeads, unsigned numKHeads,
-    float normEps, unsigned batchB, unsigned gate, const float* dtBias, const float* ssmA, const int* seqPos
+    float normEps, unsigned gate, float dtB, float aSsm, const int* seqPos, unsigned rowBase, unsigned vHead,
+    unsigned kHead, unsigned tid, float* tg
 ) {
-    __shared__ float qSh[128];
-    __shared__ float kSh[128];
-    __shared__ float sumBuf[128];
-    __shared__ float redBuf[32];
-    const unsigned headDim = 128u;
-    unsigned bh = blockIdx.x;
-    unsigned tid = threadIdx.x;
-    if (bh >= batchB * numVHeads) return;
-    unsigned b = bh / numVHeads;
-    unsigned vHead = bh % numVHeads;
-    unsigned kHead = vHead % numKHeads;
-    unsigned rowBase = b * rowsPerSeq;
-    float* stateHead = state + ((size_t)b * numVHeads + vHead) * headDim * headDim;
+    constexpr unsigned LD = HD + 4; // padded row: the Gram groups read different rows at the same column
+    constexpr unsigned NSG = HD / 32;
+    const unsigned sg = tid / 32u, lane = tid % 32u;
+    float* kS = tg;              // [C][LD]
+    float* qS = kS + C * LD;     // [C][LD]
+    float* aKK = qS + C * LD;    // [j][t] (G_t/G_j) k_j.k_t, j < t
+    float* aKQ = aKK + C * C;    // [j][t] (G_t/G_j) k_j.q_t, j <= t
+    float* lgS = aKQ + C * C;    // [C] log decay of each row (0 for padding)
+    float* betaS = lgS + C;      // [C] beta (0 for padding)
+    float* redS = betaS + C;     // [C][NSG] RMS partials
+    float* sCol = stateHead + tid;
+    const float nw = normWeight[tid];
+    float prevOut = 0.0f; // this column's output of the row before, for repeated-position padding rows
 
-    float s[128];
+    for (unsigned t0 = 0; t0 < rowsPerSeq; t0 += C) {
+        const unsigned cnt = min(C, rowsPerSeq - t0);
+        // Stage the chunk's q and k, the per-row scalars, and this column's v and z.
+        float vC[C], zC[C];
 #pragma unroll
-    for (unsigned i = 0; i < 128u; i++) s[i] = stateHead[(size_t)i * headDim + tid];
-
-    for (unsigned t = 0; t < rowsPerSeq; t++) {
-        unsigned row = rowBase + t;
-        if (seqPos != nullptr && seqPos[row] < 0) {
-            out[((size_t)row * numVHeads + vHead) * headDim + tid] = 0.0f;
-            continue;
+        for (unsigned t = 0; t < C; t++) {
+            if (t < cnt) {
+                unsigned row = rowBase + t0 + t;
+                size_t kIdx = ((size_t)row * numKHeads + kHead) * HD + tid;
+                size_t vIdx = ((size_t)row * numVHeads + vHead) * HD + tid;
+                kS[t * LD + tid] = k[kIdx];
+                qS[t * LD + tid] = q[kIdx];
+                vC[t] = v[vIdx];
+                zC[t] = z[vIdx];
+            } else {
+                kS[t * LD + tid] = 0.0f;
+                qS[t * LD + tid] = 0.0f;
+                vC[t] = 0.0f;
+                zC[t] = 0.0f;
+            }
         }
-        if (seqPos != nullptr && t > 0 && seqPos[row] == seqPos[row - 1]) {
-            out[((size_t)row * numVHeads + vHead) * headDim + tid] =
-                out[((size_t)(row - 1) * numVHeads + vHead) * headDim + tid];
-            continue;
+        if (tid < C) {
+            unsigned t = tid;
+            float lg = 0.0f, beta = 0.0f;
+            if (t < cnt) {
+                unsigned row = rowBase + t0 + t;
+                bool pad = seqPos != nullptr && (seqPos[row] < 0 || (t0 + t > 0u && seqPos[row] == seqPos[row - 1]));
+                if (!pad) {
+                    beta = 1.0f / (1.0f + expf(-betaRaw[(size_t)row * numVHeads + vHead]));
+                    float aVal = alphaRaw[(size_t)row * numVHeads + vHead] + dtB;
+                    float softplusA = (aVal > 20.0f) ? aVal : logf(1.0f + expf(aVal));
+                    lg = softplusA * aSsm;
+                }
+            }
+            lgS[t] = lg;
+            betaS[t] = beta;
         }
-        const float* qRow = q + ((size_t)row * numKHeads + kHead) * headDim;
-        const float* kRow = k + ((size_t)row * numKHeads + kHead) * headDim;
-        const float* vRow = v + ((size_t)row * numVHeads + vHead) * headDim;
-        qSh[tid] = qRow[tid];
-        kSh[tid] = kRow[tid];
         __syncthreads();
 
-        float betaT = 1.0f / (1.0f + expf(-betaRaw[(size_t)row * numVHeads + vHead]));
-        float aVal = alphaRaw[(size_t)row * numVHeads + vHead] + dtBias[vHead];
-        float softplusA = (aVal > 20.0f) ? aVal : logf(1.0f + expf(aVal));
-        float decayT = expf(softplusA * ssmA[vHead]);
-
-        float kqPart = kSh[tid] * qSh[tid];
-        float kq = mg_dn_tg_sum(kqPart, tid, 128u, sumBuf, redBuf);
-
-        float kvMem = 0.0f, aAcc = 0.0f;
-#pragma unroll
-        for (unsigned i = 0; i < 128u; i++) {
-            float sdec = s[i] * decayT;
-            kvMem += sdec * kSh[i];
-            aAcc += sdec * qSh[i];
+        // Decay-weighted Gram matrices: one (j, t) pair per group step, a float4 of the head per lane.
+        for (unsigned p = sg; p < C * C; p += NSG) {
+            unsigned j = p / C, t = p % C;
+            float kk = 0.0f, kq = 0.0f;
+            for (unsigned i = lane * 4; i < HD; i += 128) {
+                float4 kj = *(const float4*)(kS + j * LD + i);
+                kk += mg_dn_dot4(kj, *(const float4*)(kS + t * LD + i));
+                kq += mg_dn_dot4(kj, *(const float4*)(qS + t * LD + i));
+            }
+            kk = mg_dn_sum32(kk);
+            kq = mg_dn_sum32(kq);
+            if (lane == 0u) {
+                float l = 0.0f;
+                for (unsigned u = j + 1; u <= t; u++) l += lgS[u];
+                float r = expf(l);
+                aKK[p] = j < t ? r * kk : 0.0f;
+                aKQ[p] = j <= t ? r * kq : 0.0f;
+            }
         }
-        float deltaC = betaT * (vRow[tid] - kvMem);
-        float outC = aAcc + deltaC * kq;
-#pragma unroll
-        for (unsigned i = 0; i < 128u; i++) s[i] = s[i] * decayT + kSh[i] * deltaC;
 
-        float sumSq = mg_dn_tg_sum(outC * outC, tid, 128u, sumBuf, redBuf);
-        float invRMS = 1.0f / sqrtf(sumSq / (float)headDim + normEps);
-        const float* zRow = z + ((size_t)row * numVHeads + vHead) * headDim;
-        float* outRow = out + ((size_t)row * numVHeads + vHead) * headDim;
-        float gateVal = zRow[tid];
-        float gateAct = gate == 1u ? 1.0f / (1.0f + expf(-gateVal)) : gateVal / (1.0f + expf(-gateVal));
-        outRow[tid] = outC * invRMS * normWeight[tid] * gateAct;
+        // S0^T k_t and S0^T q_t for this column: one pass over the state.
+        float kvS[C], aqS[C];
+#pragma unroll
+        for (unsigned t = 0; t < C; t++) { kvS[t] = 0.0f; aqS[t] = 0.0f; }
+#pragma unroll 4
+        for (unsigned i = 0; i < HD; i += 4) {
+            float4 s4 = make_float4(sCol[i * HD], sCol[(i + 1) * HD], sCol[(i + 2) * HD], sCol[(i + 3) * HD]);
+#pragma unroll
+            for (unsigned t = 0; t < C; t++) {
+                kvS[t] += mg_dn_dot4(s4, *(const float4*)(kS + t * LD + i));
+                aqS[t] += mg_dn_dot4(s4, *(const float4*)(qS + t * LD + i));
+            }
+        }
+        __syncthreads();
+
+        // The chunk's deltas in row order, then its outputs.
+        float delta[C], o[C];
+        float lcum = 0.0f;
+#pragma unroll
+        for (unsigned t = 0; t < C; t++) {
+            lcum += lgS[t];
+            float gT = expf(lcum);
+            float kv = gT * kvS[t];
+            float ot = gT * aqS[t];
+#pragma unroll
+            for (unsigned j = 0; j < t; j++) {
+                kv += aKK[j * C + t] * delta[j];
+                ot += aKQ[j * C + t] * delta[j];
+            }
+            delta[t] = betaS[t] * (vC[t] - kv);
+            o[t] = ot + aKQ[t * C + t] * delta[t];
+            float part = mg_dn_sum32(o[t] * o[t]);
+            if (lane == 0u) redS[t * NSG + sg] = part;
+        }
+        __syncthreads();
+#pragma unroll
+        for (unsigned t = 0; t < C; t++) {
+            if (t < cnt) {
+                unsigned row = rowBase + t0 + t;
+                size_t vIdx = ((size_t)row * numVHeads + vHead) * HD + tid;
+                float res;
+                if (seqPos != nullptr && seqPos[row] < 0) {
+                    res = 0.0f;
+                } else if (seqPos != nullptr && t0 + t > 0u && seqPos[row] == seqPos[row - 1]) {
+                    res = prevOut;
+                } else {
+                    float sumSq = 0.0f;
+#pragma unroll
+                    for (unsigned w = 0; w < NSG; w++) sumSq += redS[t * NSG + w];
+                    float invRMS = 1.0f / sqrtf(sumSq / (float)HD + normEps);
+                    float gateVal = zC[t];
+                    float gateAct = gate == 1u ? 1.0f / (1.0f + expf(-gateVal)) : gateVal / (1.0f + expf(-gateVal));
+                    res = o[t] * invRMS * nw * gateAct;
+                }
+                out[vIdx] = res;
+                prevOut = res;
+            }
+        }
+
+        // S = G_C S0 + sum_j (G_C/G_j) k_j (x) delta_j: the second pass over the state.
+        float w[C];
+        float lrest = 0.0f;
+#pragma unroll
+        for (unsigned t = C; t-- > 0;) {
+            w[t] = expf(lrest) * delta[t];
+            lrest += lgS[t];
+        }
+        float gC = expf(lrest);
+#pragma unroll 4
+        for (unsigned i = 0; i < HD; i += 4) {
+            float s0 = sCol[i * HD] * gC, s1 = sCol[(i + 1) * HD] * gC;
+            float s2 = sCol[(i + 2) * HD] * gC, s3 = sCol[(i + 3) * HD] * gC;
+#pragma unroll
+            for (unsigned t = 0; t < C; t++) {
+                float4 k4 = *(const float4*)(kS + t * LD + i);
+                s0 += k4.x * w[t];
+                s1 += k4.y * w[t];
+                s2 += k4.z * w[t];
+                s3 += k4.w * w[t];
+            }
+            sCol[i * HD] = s0;
+            sCol[(i + 1) * HD] = s1;
+            sCol[(i + 2) * HD] = s2;
+            sCol[(i + 3) * HD] = s3;
+        }
+        // The next chunk overwrites the staged rows and scalars.
         __syncthreads();
     }
-#pragma unroll
-    for (unsigned i = 0; i < 128u; i++) stateHead[(size_t)i * headDim + tid] = s[i];
 }
 
 // Gated delta rule recurrent scan plus fused RMSNormGated output: beta = sigmoid(betaRaw), decay = exp(softplus(alphaRaw + dtBias) * ssmA); S' = S*decay, delta_c = beta*(v_c - sum_i S'[i][c]*k[i]), S'' = S' + k (x) delta, out_c = sum_i S''[i][c]*q[i], then RMSNorm * normWeight * act(z), act = silu (gate 0, backend.DELTANET_GATE_SILU) or sigmoid (gate 1, backend.DELTANET_GATE_SIGMOID).
 // state: [B, numVHeads, headDim, headDim] f32 read/write (persistent recurrent memory); q, k: [B*rowsPerSeq, numKHeads, headDim] f32 read (L2-normalised, q pre-scaled by 1/sqrt(headDim)); v, z, out: [B*rowsPerSeq, numVHeads, headDim] f32; betaRaw, alphaRaw: [B*rowsPerSeq, numVHeads] f32 raw projections; normWeight: [headDim] f32; dtBias, ssmA: [numVHeads] f32 (ssmA = -exp(A_log) precomputed, used as is); rowsPerSeq, numVHeads, numKHeads, headDim, batchB: shape; normEps: epsilon; gate: backend.DeltaNetGate of the output gate; seqPos: [B*rowsPerSeq] i32 read or null (negative = padding row, a repeated position = padding; those rows leave the state alone).
-// Launch: batchB*numVHeads blocks of headDim threads (headDim <= MG_DN_MAX_HEAD_DIM, threads <= MG_DN_MAX_THREADS), one thread per state column; a block walks its sequence's rows in order. The out_c = A_c + delta_c*(k.q) identity gives one streaming pass over S for kvMem and A, a second for the update (coalesced, no spill).
+// Launch: batchB*numVHeads blocks of headDim threads (headDim <= MG_DN_MAX_HEAD_DIM, threads <= MG_DN_MAX_THREADS), one thread per state column; a block walks its sequence's rows in order. Head dim 128 runs the chunked form (mg_gated_delta_rule_chunk: two passes over S per 8 rows); other head dims run per row, where the out_c = A_c + delta_c*(k.q) identity gives one streaming pass over S for kvMem and A, a second for the update (coalesced, no spill).
 __device__ __forceinline__ void mg_gated_delta_rule_op(
     float* state,
     const float* q,
@@ -350,19 +525,16 @@ __device__ __forceinline__ void mg_gated_delta_rule_op(
     const float* ssmA,
     const int* seqPos
 ) {
-    __shared__ float qShared[MG_DN_MAX_HEAD_DIM];
-    __shared__ float kShared[MG_DN_MAX_HEAD_DIM];
-    __shared__ float sumBuf[MG_DN_MAX_THREADS];
-    __shared__ float redBuf[32];
+    // One scratch for both forms (MG_DN_SCRATCH).
+    __shared__ float dnScratch[MG_DN_SCRATCH] __attribute__((aligned(16)));
+    float* qShared = dnScratch;
+    float* kShared = dnScratch + MG_DN_MAX_HEAD_DIM;
+    float* sumBuf = dnScratch + 2 * MG_DN_MAX_HEAD_DIM;
+    float* redBuf = sumBuf + MG_DN_MAX_THREADS;
 
     unsigned bh = blockIdx.x;
     unsigned tid = threadIdx.x;
     unsigned tgSize = blockDim.x;
-    if (headDim == 128u && tgSize == 128u) {
-        mg_gated_delta_rule_r128_op(state, q, k, v, betaRaw, alphaRaw, z, normWeight, out, rowsPerSeq, numVHeads,
-            numKHeads, normEps, batchB, gate, dtBias, ssmA, seqPos);
-        return;
-    }
     if (headDim > MG_DN_MAX_HEAD_DIM || tgSize > MG_DN_MAX_THREADS) return;
     if (bh >= batchB * numVHeads) return;
     unsigned b = bh / numVHeads;
@@ -371,6 +543,21 @@ __device__ __forceinline__ void mg_gated_delta_rule_op(
     unsigned rowBase = b * rowsPerSeq;
 
     float* stateHead = state + ((size_t)b * numVHeads + vHead) * headDim * headDim;
+
+    // Head dim 128 (Qwen3.5) takes the chunked form; a decode step (one row per sequence) its one-row instance, which
+    // does not carry a chunk's masked rows.
+    if (headDim == 128u && tgSize == 128u) {
+        if (rowsPerSeq == 1u) {
+            mg_gated_delta_rule_chunk<128, 1>(stateHead, q, k, v, betaRaw, alphaRaw, z, normWeight, out, rowsPerSeq,
+                numVHeads, numKHeads, normEps, gate, dtBias[vHead], ssmA[vHead], seqPos, rowBase, vHead, kHead, tid,
+                dnScratch);
+        } else {
+            mg_gated_delta_rule_chunk<128, MG_DN_CHUNK>(stateHead, q, k, v, betaRaw, alphaRaw, z, normWeight, out,
+                rowsPerSeq, numVHeads, numKHeads, normEps, gate, dtBias[vHead], ssmA[vHead], seqPos, rowBase, vHead,
+                kHead, tid, dnScratch);
+        }
+        return;
+    }
 
     for (unsigned t = 0; t < rowsPerSeq; t++) {
         unsigned row = rowBase + t;

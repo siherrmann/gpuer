@@ -69,8 +69,8 @@ func (e *MathEngineBase) DisentangledAttentionPacked(ctx backend.DriverContext, 
 	if wave == nil {
 		return errors.New("packed_deb_attn kernels not loaded")
 	}
-	if headDim%32 != 0 || headDim > 128 {
-		return fmt.Errorf("DisentangledAttentionPacked: head dim %d (needs a multiple of 4 up to 64 for the tiled kernel, of 32 up to 128 for the wave kernel)", headDim)
+	if headDim < 1 || headDim > 128 {
+		return fmt.Errorf("DisentangledAttentionPacked: head dim %d (the wave kernel serves 1 to 128)", headDim)
 	}
 	shm := (4*headDim + 4*lay.MaxLen) * 4
 	if shm > budget {

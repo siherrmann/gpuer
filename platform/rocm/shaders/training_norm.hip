@@ -2,6 +2,7 @@
 #define TRAINING_NORM_HIP
 
 #include "common.hip"
+#include "training_elementwise.hip"
 
 // Sum of v over the block; every thread receives the total. Fixed reduction order (bit-reproducible); safe to call repeatedly.
 // v: per-thread partial value.
@@ -97,14 +98,18 @@ extern "C" __global__ void rmsnorm_bwd_kernel(const float* x, const float* w, co
 
 // RMSNorm weight gradient: dw[j] += sum_g dy[g,j] * x[g,j] * inv[g] (accumulates into dw).
 // x: [groups, dim] f32 read; inv: [groups] f32 read; dy: [groups, dim] f32 read; dw: [dim] f32 read-modify-write; groups: group count; dim: group length.
-// Launch: ceil(dim / 256) blocks, 256 threads per block; one thread per column j.
+// Launch: ceil(dim / 256) blocks, 256 threads per block; one thread per column j, spare threads split a column's rows (mgt_colsplit).
 extern "C" __global__ void rmsnorm_dw_kernel(const float* x, const float* inv, const float* dy, float* dw,
                                              int groups, int dim) {
-    int j = blockIdx.x * blockDim.x + threadIdx.x;
-    if (j >= dim) return;
+    __shared__ float part[256];
+    const MgtColSplit cs = mgt_colsplit(groups, dim, blockIdx.x, threadIdx.x, blockDim.x);
+    const int j = cs.j;
     float s = 0.0f;
-    for (int g = 0; g < groups; g++) s += dy[(size_t)g * dim + j] * x[(size_t)g * dim + j] * inv[g];
-    dw[j] += s;
+    if (cs.active) {
+#pragma unroll 8
+        for (int g = cs.lo; g < cs.hi; g++) s += dy[(size_t)g * dim + j] * x[(size_t)g * dim + j] * inv[g];
+    }
+    mgt_colsplit_add(cs, s, part, threadIdx.x, dim, blockIdx.x, blockDim.x, dw);
 }
 
 // L2 normalisation forward: y = x * rsqrt(sum(x^2) + eps).
@@ -186,18 +191,21 @@ extern "C" __global__ void gated_rmsnorm_bwd_kernel(const float* o, const float*
 
 // Gated RMSNorm weight gradient: dw[j] += sum_g dy[g,j] * (o[g,j] * inv[g]) * silu(z[g,j]) (accumulates into dw).
 // o: [groups, dim] f32 read; z: [groups, dim] f32 read; inv: [groups] f32 read; dy: [groups, dim] f32 read; dw: [dim] f32 read-modify-write; groups: group count; dim: group length.
-// Launch: ceil(dim / 256) blocks, 256 threads per block; one thread per column j.
+// Launch: ceil(dim / 256) blocks, 256 threads per block; one thread per column j, spare threads split a column's rows (mgt_colsplit).
 extern "C" __global__ void gated_rmsnorm_dw_kernel(const float* o, const float* z, const float* inv, const float* dy,
                                                    float* dw, int groups, int dim) {
-    int j = blockIdx.x * blockDim.x + threadIdx.x;
-    if (j >= dim) return;
+    __shared__ float part[256];
+    const MgtColSplit cs = mgt_colsplit(groups, dim, blockIdx.x, threadIdx.x, blockDim.x);
+    const int j = cs.j;
     float s = 0.0f;
-    for (int g = 0; g < groups; g++) {
-        size_t i = (size_t)g * dim + j;
-        float zz = z[i];
-        s += dy[i] * (o[i] * inv[g]) * (zz / (1.0f + expf(-zz)));
+    if (cs.active) {
+        for (int g = cs.lo; g < cs.hi; g++) {
+            size_t i = (size_t)g * dim + j;
+            float zz = z[i];
+            s += dy[i] * (o[i] * inv[g]) * (zz / (1.0f + expf(-zz)));
+        }
     }
-    dw[j] += s;
+    mgt_colsplit_add(cs, s, part, threadIdx.x, dim, blockIdx.x, blockDim.x, dw);
 }
 
 #endif // TRAINING_NORM_HIP

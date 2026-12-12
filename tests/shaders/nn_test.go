@@ -1171,8 +1171,9 @@ result = out.view(-1).numpy()
 
 	t.Run("ICBConv2D_SplitMatchesUnsplit", func(t *testing.T) {
 		// Convolutions over the compiler's per-command budget (CONV_2_D_COMMAND_FLOPS) compile to several commands over
-		// channel ranges or batch items; each output is the same reduction in the same order as the math engine's one
-		// unsplit dispatch, so the results are bit-identical.
+		// channel ranges or batch items. Each output of the fp32 kernel is the same reduction in the same order as the
+		// math engine's one unsplit dispatch, so those results are bit-identical; the matrix-unit kernel a device with
+		// Conv2DWMMA compiles to by default meets the same result within its fp16 operand precision.
 		for _, tc := range []struct {
 			name                             string
 			batch, inChan, outChan, inH, inW int
@@ -1200,25 +1201,45 @@ result = out.view(-1).numpy()
 				h.Synchronize(t)
 				want := h.DownloadFloats(t, fl(offOut, outN), outN)
 
-				prog, err := gprogram.NewProgramBuilder().
-					Conv2D(0, uint64(offW), uint64(offB), uint64(offOut),
-						tc.batch, tc.inChan, tc.outChan, tc.inH, tc.inW, 3, 3, 1, 1, 1, 1, true).
-					Build()
-				require.NoError(t, err)
-				d := h.AllocAndUploadFloats(t, pool)
-				defer func() { _ = h.Driver.Free(d) }()
-				dW, err := h.Driver.Alloc(4096)
-				require.NoError(t, err)
-				defer func() { _ = h.Driver.Free(dW) }()
-				c, err := gcompile.CompileProgram(h.Driver, h.MathEng.Module(), prog, gcompile.PlannedBuffers{ActPool: d, Weights: dW})
-				require.NoError(t, err)
-				defer c.Release()
-				require.Equal(t, tc.commands, c.NumCommands)
-				require.NoError(t, h.Driver.ExecutePlannedBulk(c.ICB, c.NumCommands, h.Ctx.Stream, c.Resources))
-				require.NoError(t, h.Driver.CommitDeferred(h.Ctx.Stream))
-				h.Synchronize(t)
-				got := h.DownloadFloats(t, d.Offset(int64(offOut)*4, int64(outN)*4), outN)
-				require.Equal(t, want, got)
+				run := func(t *testing.T, fullPrecision bool) []float32 {
+					prog, err := gprogram.NewProgramBuilder().
+						Conv2D(0, uint64(offW), uint64(offB), uint64(offOut),
+							tc.batch, tc.inChan, tc.outChan, tc.inH, tc.inW, 3, 3, 1, 1, 1, 1, true).
+						Build()
+					require.NoError(t, err)
+					d := h.AllocAndUploadFloats(t, pool)
+					defer func() { _ = h.Driver.Free(d) }()
+					dW, err := h.Driver.Alloc(4096)
+					require.NoError(t, err)
+					defer func() { _ = h.Driver.Free(dW) }()
+					c, err := gcompile.CompileProgram(h.Driver, h.MathEng.Module(), prog,
+						gcompile.PlannedBuffers{ActPool: d, Weights: dW, FullPrecisionConv: fullPrecision})
+					require.NoError(t, err)
+					defer c.Release()
+					require.Equal(t, tc.commands, c.NumCommands)
+					require.NoError(t, h.Driver.ExecutePlannedBulk(c.ICB, c.NumCommands, h.Ctx.Stream, c.Resources))
+					require.NoError(t, h.Driver.CommitDeferred(h.Ctx.Stream))
+					h.Synchronize(t)
+					return h.DownloadFloats(t, d.Offset(int64(offOut)*4, int64(outN)*4), outN)
+				}
+
+				t.Run("the fp32 kernel is bit-identical", func(t *testing.T) {
+					got := run(t, true)
+					mismatches, first := 0, -1
+					for i := range want {
+						if got[i] != want[i] {
+							if first < 0 {
+								first = i
+							}
+							mismatches++
+						}
+					}
+					assert.Zerof(t, mismatches, "%d of %d outputs differ, the first at %d", mismatches, outN, first)
+				})
+				t.Run("the kernel the compiler picks meets the eager result", func(t *testing.T) {
+					// on a device with Conv2DWMMA that is the fp16-operand convolution, which keeps about 3 decimal digits
+					assertCloseRMS(t, run(t, false), want, 1e-2, "Conv2D split "+tc.name)
+				})
 			})
 		}
 	})

@@ -67,6 +67,8 @@ func saveGlobals(t *testing.T) {
 	keep(t, &HipGraphLaunch)
 	keep(t, &HipGraphDestroy)
 	keep(t, &HipGraphExecDestroy)
+	keep(t, &HipStreamGetCaptureInfo)
+	keep(t, &HipGraphGetNodes)
 	keep(t, &HipblasCreate)
 	keep(t, &HipblasDestroy)
 	keep(t, &HipblasSetStream)
@@ -370,6 +372,14 @@ func (f *fakeHip) install(t *testing.T) {
 		f.mu.Unlock()
 		return f.rc("HipGraphExecDestroy")
 	}
+	HipStreamGetCaptureInfo = func(s uintptr, st *int32, id *uint64, g *uintptr, deps *uintptr, n *uintptr) int {
+		*g = 0xA0
+		return f.rc("HipStreamGetCaptureInfo")
+	}
+	HipGraphGetNodes = func(g uintptr, nodes *uintptr, n *uintptr) int {
+		*n = 0
+		return f.rc("HipGraphGetNodes")
+	}
 }
 
 // newInstalledDriver returns an initialised Driver on a fresh fakeHip.
@@ -515,6 +525,8 @@ func fakeGraphAPI(t *testing.T, calls *[]string) {
 	keep(t, &HipGraphLaunch)
 	keep(t, &HipGraphDestroy)
 	keep(t, &HipGraphExecDestroy)
+	keep(t, &HipStreamGetCaptureInfo)
+	keep(t, &HipGraphGetNodes)
 	HipSetDevice = nil
 	HipStreamBeginCapture = func(s uintptr, mode int32) int { *calls = append(*calls, "begin"); return 0 }
 	HipStreamEndCapture = func(s uintptr, g *uintptr) int { *calls = append(*calls, "end"); *g = 0x11; return 0 }
@@ -526,4 +538,9 @@ func fakeGraphAPI(t *testing.T, calls *[]string) {
 	HipGraphLaunch = func(e uintptr, s uintptr) int { *calls = append(*calls, "launch"); return 0 }
 	HipGraphDestroy = func(g uintptr) int { *calls = append(*calls, "destroy"); return 0 }
 	HipGraphExecDestroy = func(e uintptr) int { *calls = append(*calls, "execdestroy"); return 0 }
+	HipStreamGetCaptureInfo = func(s uintptr, st *int32, id *uint64, g *uintptr, deps *uintptr, n *uintptr) int {
+		*g = 0x11
+		return 0
+	}
+	HipGraphGetNodes = func(g uintptr, nodes *uintptr, n *uintptr) int { *n = 0; return 0 }
 }

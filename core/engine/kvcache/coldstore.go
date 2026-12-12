@@ -11,12 +11,6 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 )
 
-// pageSize is the vm page size used to align zero-copy host allocations.
-// newBufferWithBytesNoCopy requires both the pointer and length to be a
-// multiple of it. 16 KiB on Apple Silicon.
-var pageSize = int64(syscall.Getpagesize())
-
-func alignUp(n, a int64) int64 { return (n + a - 1) &^ (a - 1) }
 
 // noCopyAllocator is the optional driver capability that wraps caller-owned,
 // page-aligned host memory as a device buffer with no copy (Apple unified

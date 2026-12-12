@@ -1,5 +1,3 @@
-//go:build !windows
-
 package kvcache
 
 // The file-backed KV cache.
@@ -11,8 +9,8 @@ package kvcache
 // of a multi-gigabyte scratch file on release.
 //
 // The driver is noCopyMockDriver (testsupport_test.go): NewKVFileBacking only
-// ever reaches into the driver via AllocNoCopy, so the syscall/mmap logic is
-// verified without needing real Metal. The GPU view of the cache is the same
+// ever reaches into the driver via MapHost and UnmapHost, so the mapping logic
+// is verified without a GPU. The GPU view of the cache is the same
 // host pages as fb.region, so reading and writing the region is what the GPU
 // would see.
 
@@ -23,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/siherrmann/gpuer/backend"
 )
 
 func newBacking(t *testing.T, size int64) (*KVFileBacking, string, *noCopyMockDriver) {
@@ -37,9 +37,9 @@ func newBacking(t *testing.T, size int64) (*KVFileBacking, string, *noCopyMockDr
 }
 
 func TestNewKVFileBacking(t *testing.T) {
-	t.Run("a driver without AllocNoCopy errors", func(t *testing.T) {
+	t.Run("a driver without MapHost errors", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "kv.bin")
-		fb, err := NewKVFileBacking(newCPUDriver(t), path, 4096)
+		fb, err := NewKVFileBacking(struct{ backend.GPUDriver }{newCPUDriver(t)}, path, 4096)
 		assert.Error(t, err)
 		assert.Nil(t, fb)
 		assert.NoFileExists(t, path)
@@ -92,9 +92,7 @@ func TestNewKVFileBacking(t *testing.T) {
 		d := newNoCopyMockDriver(t)
 		dir := t.TempDir()
 		avail := AvailableBytesFor(dir)
-		if avail <= 0 {
-			t.Skip("needs statfs to report free space (darwin or linux)")
-		}
+		require.Positive(t, avail)
 		fb, err := NewKVFileBacking(d, filepath.Join(dir, "huge.bin"), avail*4)
 		require.Error(t, err, "must refuse a cache larger than the volume")
 		assert.Nil(t, fb)
@@ -112,7 +110,7 @@ func TestNewKVFileBacking(t *testing.T) {
 		assert.Nil(t, fb)
 	})
 
-	t.Run("a wrap failure unmaps and removes the scratch file", func(t *testing.T) {
+	t.Run("a MapHost failure unmaps and removes the scratch file", func(t *testing.T) {
 		d := &noCopyFailDriver{noCopyMockDriver: newNoCopyMockDriver(t)}
 		path := filepath.Join(t.TempDir(), "kv.bin")
 		fb, err := NewKVFileBacking(d, path, 4096)
@@ -236,7 +234,7 @@ func TestKVFileBacking_Close(t *testing.T) {
 		assert.NotPanics(t, (&KVFileBacking{}).Close)
 	})
 
-	t.Run("frees the wrapped device buffer", func(t *testing.T) {
+	t.Run("unmaps the device view", func(t *testing.T) {
 		fb, _, d := newBacking(t, 4096)
 		buf := fb.Buffer()
 		require.NotNil(t, buf)
@@ -268,18 +266,18 @@ func TestKVFileBacking_Close(t *testing.T) {
 	})
 }
 
-func TestKVFileBacking_driverFree(t *testing.T) {
+func TestKVFileBacking_unmapDevice(t *testing.T) {
 	t.Run("drops the buffer reference and reports success", func(t *testing.T) {
 		fb, _, _ := newBacking(t, 4096)
 		require.NotNil(t, fb.buf)
-		assert.NoError(t, fb.driverFree())
+		assert.NoError(t, fb.unmapDevice())
 		assert.Nil(t, fb.buf)
 	})
 
 	t.Run("is idempotent", func(t *testing.T) {
 		fb := &KVFileBacking{}
-		assert.NoError(t, fb.driverFree())
-		assert.NoError(t, fb.driverFree())
+		assert.NoError(t, fb.unmapDevice())
+		assert.NoError(t, fb.unmapDevice())
 	})
 }
 
@@ -291,5 +289,47 @@ func TestAvailableBytesFor(t *testing.T) {
 
 	t.Run("an unreportable directory reads as 0, not an error", func(t *testing.T) {
 		assert.Zero(t, AvailableBytesFor("/no/such/directory/gpuer-test"))
+	})
+}
+
+func TestAlignUp(t *testing.T) {
+	tests := []struct {
+		name string
+		n, a int64
+		want int64
+	}{
+		{"zero stays zero", 0, 16384, 0},
+		{"one rounds up to a page", 1, 16384, 16384},
+		{"an exact multiple is unchanged", 16384, 16384, 16384},
+		{"one past a multiple rounds up", 16385, 16384, 32768},
+		{"works for a 4 KiB page", 4097, 4096, 8192},
+		{"alignment of one is the identity", 12345, 1, 12345},
+		{"large sizes do not overflow", 1<<40 + 1, 1 << 14, 1<<40 + 1<<14},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, alignUp(tc.n, tc.a))
+		})
+	}
+
+	t.Run("the host page size is a power of two", func(t *testing.T) {
+		assert.Positive(t, pageSize)
+		assert.Zero(t, pageSize&(pageSize-1))
+	})
+}
+
+// FuzzKVFileBacking_Prefetch checks that no prefetch range a caller computes
+// from a model's shape can reach outside the mapping or change the cache.
+func FuzzKVFileBacking_Prefetch(f *testing.F) {
+	f.Add(int64(0), int64(4096))
+	f.Add(int64(-1), int64(10))
+	f.Add(int64(4095), int64(1<<62))
+	f.Add(int64(1<<62), int64(1<<62))
+	f.Add(int64(100), int64(-5))
+	f.Fuzz(func(t *testing.T, off, n int64) {
+		fb, _, _ := newBacking(t, 4096)
+		fb.region[1] = 0x42
+		fb.Prefetch(off, n)
+		assert.Equal(t, byte(0x42), fb.region[1])
 	})
 }

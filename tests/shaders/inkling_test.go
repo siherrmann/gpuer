@@ -10,6 +10,7 @@ package shaders
 // with it, and a kernel can be exactly right at one row while being wrong at several.
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"testing"
@@ -83,6 +84,47 @@ func allocOn(t *testing.T, d backend.GPUDriver, b buf) (backend.DevicePtr, int) 
 	return p, n
 }
 
+// dispatchAsCompiled launches kernel with its arguments bound the way core/engine/compile binds them: on a driver
+// whose command buffers take pointer-argument kernels (ROCm, CUDA) it resolves the _icb twin and passes every scalar
+// as a 4-byte device buffer, as the kernels with no eager twin (the split-KV partials and merges) require; elsewhere
+// the scalars go by value.
+func dispatchAsCompiled(t *testing.T, d backend.GPUDriver, e backend.MathEngine, ctx backend.DriverContext, kernel string,
+	grid, tg [3]uint32, ptrs []backend.DevicePtr, args []any) error {
+	t.Helper()
+	pa, ok := d.(interface{ NeedsPointerArgICBKernels() bool })
+	if !ok || !pa.NeedsPointerArgICBKernels() {
+		return e.DispatchKernel(ctx, kernel, grid, tg, ptrs, args)
+	}
+	fn, err := harness.ResolveICBKernel(d, e, kernel)
+	require.NoError(t, err)
+	all := make([]any, 0, len(ptrs)+len(args))
+	for _, p := range ptrs {
+		all = append(all, p)
+	}
+	for _, a := range args {
+		var raw [4]byte
+		switch v := a.(type) {
+		case backend.DevicePtr:
+			all = append(all, v)
+			continue
+		case uint32:
+			binary.LittleEndian.PutUint32(raw[:], v)
+		case int32:
+			binary.LittleEndian.PutUint32(raw[:], uint32(v))
+		case float32:
+			binary.LittleEndian.PutUint32(raw[:], math.Float32bits(v))
+		default:
+			return fmt.Errorf("dispatchAsCompiled: unsupported scalar %T", a)
+		}
+		p, err := d.Alloc(4)
+		require.NoError(t, err)
+		require.NoError(t, d.MemcpyH2D(p, raw[:]))
+		t.Cleanup(func() { _ = d.Free(p) })
+		all = append(all, p)
+	}
+	return d.LaunchKernel(fn, int(grid[0]), int(grid[1]), int(grid[2]), int(tg[0]), int(tg[1]), int(tg[2]), 0, ctx.Stream, all...)
+}
+
 // run dispatches kernel on both backends with the same arguments and returns (gpu, cpu) copies of buffer outIdx.
 func (p *inklingPair) run(t *testing.T, kernel string, grid, tg [3]uint32, bufs []buf, args []any, outIdx int) ([]float32, []float32) {
 	t.Helper()
@@ -107,7 +149,7 @@ func (p *inklingPair) run(t *testing.T, kernel string, grid, tg [3]uint32, bufs 
 				ar[i] = bp
 			}
 		}
-		require.NoError(t, e.DispatchKernel(ctx, kernel, grid, tg, ptrs, ar))
+		require.NoError(t, dispatchAsCompiled(t, d, e, ctx, kernel, grid, tg, ptrs, ar))
 		require.NoError(t, d.CommitDeferred(ctx.Stream))
 		require.NoError(t, d.SynchronizeDevice())
 		raw := make([]byte, n*4)

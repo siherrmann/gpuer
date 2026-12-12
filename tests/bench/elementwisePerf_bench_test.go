@@ -184,21 +184,9 @@ func BenchmarkElementwiseFamily_Softmax(b *testing.B) {
 		args: func(r int) []backend.DevicePtr { return append([]backend.DevicePtr{x(r), z(r)}, consts...) }})
 }
 
-// topKGroupsFor mirrors the Metal math engine's stage-1 group count (topKGroups, topKCandidates).
-func topKGroupsFor(cores, K, vocab int) int {
-	g := 16
-	for g < 8*cores && g < 128 {
-		g <<= 1
-	}
-	for g > 1 && vocab/g < K {
-		g >>= 1
-	}
-	return g
-}
-
 // BenchmarkSamplingFamily_TopK measures the two-stage top-K the decode step runs over the LM head's logits
-// (topk_stage1_kernel over G groups per row, then topk_stage2_kernel per row), at K = 256 (sampling) and K = 1
-// (greedy), for one row and a batch of 4.
+// (GPUTopKBatch: topk_stage1_kernel over the engine's group count per row, then topk_stage2_kernel per row), at
+// K = 256 (sampling) and K = 1 (greedy), for one row and a batch of 4.
 func BenchmarkSamplingFamily_TopK(b *testing.B) {
 	bh := harness.NewRaw(b)
 	defer bh.Close()
@@ -207,25 +195,14 @@ func BenchmarkSamplingFamily_TopK(b *testing.B) {
 			for _, rows := range []int{1, 4} {
 				b.Run(fmt.Sprintf("V%d_K%d_B%d", vocab, K, rows), func(b *testing.B) {
 					const reps = 8
-					G := topKGroupsFor(bh.D.CoreCount(), K, vocab)
-					nCand := G * K
 					e := &ewEnv{bh: bh}
 					defer e.free()
 					logits := e.regions(b, 7, rows*vocab, reps, -20, 20)
-					partV := e.regions(b, 0, rows*nCand, reps, 0, 0)
-					partI := e.regions(b, 0, rows*nCand, reps, 0, 0)
 					outV := e.regions(b, 0, rows*K, reps, 0, 0)
 					outI := e.regions(b, 0, rows*K, reps, 0, 0)
-					cV, cK, cG, cN := e.u(b, uint32(vocab)), e.u(b, uint32(K)), e.u(b, uint32(G)), e.u(b, uint32(nCand))
-					e.run(b, reps,
-						ewStep{kernel: backend.KERNEL_TOPK_STAGE1, grid: [3]uint32{uint32(G), uint32(rows), 1}, tg: [3]uint32{256, 1, 1},
-							args: func(r int) []backend.DevicePtr {
-								return []backend.DevicePtr{logits(r), partV(r), partI(r), cV, cK, cG}
-							}},
-						ewStep{kernel: backend.KERNEL_TOPK_STAGE2, grid: [3]uint32{uint32(rows), 1, 1}, tg: [3]uint32{256, 1, 1},
-							args: func(r int) []backend.DevicePtr {
-								return []backend.DevicePtr{partV(r), partI(r), outV(r), outI(r), cN, cK}
-							}})
+					e.runEager(b, reps, func(r int) error {
+						return bh.Me.GPUTopKBatch(bh.Ctx, logits(r), outV(r), outI(r), K, vocab, rows)
+					})
 				})
 			}
 		}
@@ -281,11 +258,14 @@ func BenchmarkSamplingFamily_SamplerRound(b *testing.B) {
 			dG, dGI := e.alloc(b, []float32{0}), e.allocInts(b, []int32{-1})
 			stride := backend.SamplerOutStride(c.T)
 			out := e.regions(b, 0, c.rows*stride, reps, 0, 0)
-			consts := []backend.DevicePtr{e.u(b, uint32(c.T)), e.u(b, K), e.u(b, histCap), e.u(b, 1), e.u(b, 12345), e.u(b, 0)}
-			e.run(b, reps, ewStep{kernel: backend.KERNEL_SAMPLER_ROUND, grid: [3]uint32{uint32(c.rows), 1, 1}, tg: [3]uint32{256, 1, 1},
-				args: func(r int) []backend.DevicePtr {
-					return append([]backend.DevicePtr{dV, dI, dMeta, dTree, dHist, dG, dGI, out(r)}, consts...)
-				}})
+			sampler, ok := bh.Me.(backend.RoundSampler)
+			require.True(b, ok, "the math engine has no device sampler")
+			e.runEager(b, reps, func(r int) error {
+				return sampler.SampleRound(bh.Ctx, backend.SampleRoundArgs{
+					TopV: dV, TopI: dI, Meta: dMeta, Tree: dTree, Hist: dHist, GramScores: dG, GramIdx: dGI, Out: out(r),
+					Rows: c.rows, Tile: c.T, K: K, HistCap: histCap, GramWidth: 1, Seed: 12345,
+				})
+			})
 		})
 	}
 }

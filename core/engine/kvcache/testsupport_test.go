@@ -15,8 +15,8 @@ import (
 // mb converts mebibytes to bytes.
 func mb(n int64) int64 { return n << 20 }
 
-// newCPUDriver returns an initialised CPU reference driver (no zero-copy
-// capability, like every discrete GPU driver).
+// newCPUDriver returns an initialised CPU reference driver (no AllocNoCopy,
+// like every discrete GPU driver).
 func newCPUDriver(t *testing.T) *cpu.Driver {
 	t.Helper()
 	d := cpu.NewDriver()
@@ -42,8 +42,9 @@ func (p *fakeDevicePtr) Offset(offset, size int64) backend.DevicePtr {
 
 // noCopyMockDriver adds the AllocNoCopy capability to the CPU driver. Only the
 // real Metal driver implements it in production, so the zero-copy paths of
-// ColdStore and KVFileBacking are otherwise only reachable with Apple hardware.
-// It records the host pointers it was given and the buffers that were freed.
+// ColdStore are otherwise only reachable with Apple hardware. It records the host
+// pointers it was given (by AllocNoCopy or MapHost) and the buffers that were
+// freed or unmapped.
 type noCopyMockDriver struct {
 	*cpu.Driver
 	mu     sync.Mutex
@@ -65,15 +66,28 @@ func (d *noCopyMockDriver) Free(ptr backend.DevicePtr) error {
 	return nil
 }
 
+// MapHost records the range like AllocNoCopy, so KVFileBacking is checked
+// against the same bookkeeping.
+func (d *noCopyMockDriver) MapHost(host []byte) (backend.DevicePtr, error) {
+	return d.AllocNoCopy(unsafe.Pointer(&host[0]), int64(len(host)))
+}
+
+// UnmapHost records the pointer like Free.
+func (d *noCopyMockDriver) UnmapHost(dev backend.DevicePtr) error { return d.Free(dev) }
+
 func newNoCopyMockDriver(t *testing.T) *noCopyMockDriver {
 	t.Helper()
 	return &noCopyMockDriver{Driver: newCPUDriver(t)}
 }
 
-// noCopyFailDriver makes AllocNoCopy always fail, so the cleanup on the wrap
-// failure path (unmap, close, remove) gets exercised.
+// noCopyFailDriver makes AllocNoCopy and MapHost always fail, so the
+// cleanup on the wrap failure path (unmap, close, remove) gets exercised.
 type noCopyFailDriver struct{ *noCopyMockDriver }
 
 func (d *noCopyFailDriver) AllocNoCopy(host unsafe.Pointer, size int64) (backend.DevicePtr, error) {
 	return nil, errors.New("alloc no copy failed")
+}
+
+func (d *noCopyFailDriver) MapHost(host []byte) (backend.DevicePtr, error) {
+	return nil, errors.New("map host failed")
 }

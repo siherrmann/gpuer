@@ -116,6 +116,26 @@ func moeGroupedGrid(outDim, maxActive int) [3]uint32 {
 	return [3]uint32{uint32((outDim + 63) / 64), uint32(maxActive), 1}
 }
 
+// moeNeedGrouped skips unless the driver reports capability (MoEGroupedQ41 or MoEGroupedTier): the grouped-GEMM
+// expert kernels exist on Metal only (platform/doc_test.go lists them for cpu, cuda and rocm), where ROCm and CUDA tile
+// the same projections with their moe_*_wmma_* family and every platform has the decode form these tests compare to.
+func moeNeedGrouped(t *testing.T, h *harness.Harness, capability string) {
+	t.Helper()
+	has := false
+	switch capability {
+	case "MoEGroupedQ41":
+		d, ok := h.Driver.(interface{ MoEGroupedQ41() bool })
+		has = ok && d.MoEGroupedQ41()
+	case "MoEGroupedTier":
+		d, ok := h.Driver.(interface{ MoEGroupedTier() bool })
+		has = ok && d.MoEGroupedTier()
+	}
+	if !has {
+		t.Skipf("needs the Metal grouped-GEMM expert kernels (%s); running backend is %q", capability, h.Driver.Name())
+	}
+}
+
+// moeMaxActive is the active-expert bound of b tokens with k experts each: the grid's expert dimension.
 func moeMaxActive(b, k int) int {
 	if b*k < 256 {
 		return b * k
@@ -128,6 +148,7 @@ func moeMaxActive(b, k int) int {
 func TestMoEGroupedGateUpQ41(t *testing.T) {
 	h := harness.New(t)
 	defer h.Close()
+	moeNeedGrouped(t, h, "MoEGroupedQ41")
 
 	for _, tc := range moeGroupedCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,6 +186,7 @@ func TestMoEGroupedGateUpQ41(t *testing.T) {
 func TestMoEGroupedDownQ41(t *testing.T) {
 	h := harness.New(t)
 	defer h.Close()
+	moeNeedGrouped(t, h, "MoEGroupedQ41")
 
 	for _, tc := range moeGroupedCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -199,6 +221,7 @@ func TestMoEGroupedDownQ41(t *testing.T) {
 func TestMoEGroupedGateUpSiTUQ41(t *testing.T) {
 	h := harness.New(t)
 	defer h.Close()
+	moeNeedGrouped(t, h, "MoEGroupedQ41")
 
 	const beta, linBeta = 1.5, 2.5
 	situ := func(g, u float64) float64 {
@@ -244,6 +267,7 @@ func TestMoEGroupedGateUpSiTUQ41(t *testing.T) {
 func TestMoEGroupedMatchesDecodeForm(t *testing.T) {
 	h := harness.New(t)
 	defer h.Close()
+	moeNeedGrouped(t, h, "MoEGroupedQ41")
 
 	const rowsPerBlock = 4 // the decode kernels' launch: 2 virtual simdgroups x NR = 2 rows
 	for _, tc := range moeGroupedCases {
@@ -315,6 +339,7 @@ func TestMoEF16(t *testing.T) {
 func TestMoEGroupedLargeActivations(t *testing.T) {
 	h := harness.New(t)
 	defer h.Close()
+	moeNeedGrouped(t, h, "MoEGroupedQ41")
 
 	tc := moeCase{"LargeActivations", 64, 16, 4, 256, 128, true, true, 1}
 	e := newMoEEager(t, h, tc)
@@ -428,6 +453,7 @@ var moeTierGroupedCases = []moeCase{
 func TestMoEGroupedTier(t *testing.T) {
 	h := harness.New(t)
 	defer h.Close()
+	moeNeedGrouped(t, h, "MoEGroupedTier")
 
 	for _, tc := range moeTierGroupedCases {
 		t.Run(tc.name+"/gate_up", func(t *testing.T) {

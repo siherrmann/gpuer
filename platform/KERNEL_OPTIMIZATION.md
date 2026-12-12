@@ -616,3 +616,67 @@ split is still linear in the pixels and the commands lose the concurrency of the
 spatially tiled two-kernel form (per-tile partial statistics into a scratch, then a wide normalize), a new kernel
 contract on every platform; at SDXL's 1024 x 1024 the single dispatch is well inside the ~25 ms budget of
 `CONV_2_D_COMMAND_FLOPS`.
+
+## ROCm and CUDA: the Metal pass carried over
+
+The optimisations above, ported to `platform/rocm/shaders/*.hip` and `platform/cuda/shaders/*.cu` so the three
+platforms compute every kernel the same way. Measured on an AMD RX 9070 XT (RDNA4, gfx1201, wave32, Windows, HIP 7.2).
+The CUDA sources are the line-for-line twin of the HIP ones (`__shfl_xor_sync` for `__shfl_xor`, component-wise float4
+arithmetic) and were compiled for syntax only: no NVIDIA device was at hand, so their numbers are still to be taken.
+
+How a change was judged, as on Metal: the bench binary built against the original kernels and against the new ones,
+run base, new, base, new (`-benchtime 10x`, `30x` for the noisy ones) and averaged; a change that did not show was
+not kept. Kernels this pass did not touch moved by up to +-10 % between runs (`scale_kernel`, `cast_2d`), which is the
+noise floor of the table below. Correctness: the family's suite in `tests/shaders` after every change, the full suite at
+the end (the torch references run through the `tests/torchref` image).
+
+| Family | Kernel | What changed | Speed-up (base / new) |
+|---|---|---|---|
+| Attention | `flash_decode_partial*` | the walk `mg_fd_walk`: a reduce-scatter of the score dot over the 32 lanes instead of a full butterfly per key, as `mg_fd_walk` on Metal; relb and QSA use the same walk | decode f32 3.2-5.7x, q8_0 2.5-2.9x, q4_1 2.1-2.6x; prefill 1.35-1.8x; relb 2.2x / 1.5x |
+| Attention | `flash_decode_merge*` | `mg_fd_merge`: lane sp reads split sp's (m, l), two group reductions instead of a serial pass, float2 value slots; empty splits skipped with their reads | decode 2.3-8.9x; prefill hd256 1.3-1.5x, hd128 1.07x |
+| KV cache | `kv_store_kernel` (multi-row) | `mg_kv_store_rows`: two rows' loads ahead of their stores, one offset computation per row | f32 1.26x, q8_0 1.16x |
+| Elementwise | `swiglu`, `geglu`, `gelu` | one element per thread with a scalar stride (no per-element 64-bit index split) | 1.16-1.28x |
+| Elementwise | `softmax_kernel` | exp recomputed in the write pass instead of a second read of a stored row | 1.02x |
+| Norm | `rope_*` | `mg_rope_rows_op`: the frequency divisor once per (head, pair), four rows per step with all their loads issued first | prefill 2.6-3.2x, batched 2.1x, decode equal |
+| Norm | `hadamard_*` | `mg_hadamard_block<N>`: the butterfly in registers and lane shuffles, no shared-memory round trip per stage | decode 1.1-1.2x, prefill 1.4-1.75x |
+| GEMV | `gemv_*q6_K*`, batched | Q6_K assembled in integers; batched M rounded to 1, 2, 3, 4, 6, 8, 12, 16 so a tile never pays for 16 columns | Q6_K M4 1.35x, M9 1.15x; Q8_0 / Q4_0 M9 1.15-1.2x; M1 equal |
+| MoE | `moe_route_kernel` | lane k writes slot k (no serial gather by lane 0) | T512 1.15x |
+| MoE | `moe_router_logits_kernel` | 16-token tiles over 4 or 8 groups (`mg_moe_router_logits_tile`), float4 dot, unrolled single-token decode | T1 2.2x, T512 2.2x |
+| MoE | `moe_*_t3_2_kernel` | the five trits of a code byte packed once per block (constant multipliers, no table), activations staged in code-byte order with their sum, so the dot is `d * (sum(t * y) - sum(y))` | decode 1.05-1.23x, pairs1 1.1x, pairs32 1.1-1.3x, pairs2-4 0.85-0.9x (see below) |
+| DeltaNet | `gated_delta_rule_kernel` | the chunked form of Metal (`mg_gated_delta_rule_chunk<128, 8>`): eight rows per pass of the state; the old r128 path spilled 376 VGPRs to 900 B of scratch per lane, the new one holds 176 with none | decode B1 3.2x, B4 1.7x, prefill T512 3.6x |
+| DeltaNet | `causal_conv1d_silu_kernel`, `l2norm_qk_kernel` | K = 4 fast path in the tile; headDim 128 four rows per step with the loads first | conv prefill 1.25x; l2norm prefill 2x, decode 1.4x |
+| Sampling | top-K (`nn`) | radix select instead of K passes of a block argmax | K256: 10.5-15x; K1 0.94-0.97x (one extra histogram pass) |
+| nn | `conv1d_kernel`, `conv_transpose1d_kernel` | eight (channel, tap) pairs in flight, same channel order | 2.0-2.3x, transposed 1.6x |
+| nn | `transpose_permute_kernel` | the permutation as int4 with a compile-time loop (no runtime-indexed array in scratch) | heads 1.47x, nchw 1.03x |
+| packed | `packed_bilstm*` | `mg_bilstm_rows<NS>`: the S sequences of a step share every weight load, float4 rows when H % 4 == 0 | 7.1x |
+| packed | `packed_deb_attn_wave_kernel` | any head dim up to 128 (masked lanes), not only multiples of 32 | heads 6 and 30 now run the wave kernel (they were refused) |
+| PLE | `ple_gemv*` | four float4 in flight per lane | M4 1.13x, M1 equal |
+| Training | `rmsnorm_dw`, `gated_rmsnorm_dw`, `colsum_acc` | `mgt_colsplit`: the rows split over the block's 256 threads per column group, one shared-memory reduction | rmsnorm_dw 3.65x, gated 1.7x, colsum 6.8x |
+| Training | `dequantize_to_bf16_kernel` | `mgt_dq8`: the block scale of eight weights decoded once (Q4_K, Q5_K, Q6_K, Q8_0) | Q4_K 2.8x |
+| Training | `ce_rows_kernel` (CUDA) | the online-softmax form HIP already had: max, argmax and sum in one pass, no gradient pass on a forward-only call | not measured (CUDA) |
+
+Not done / did not pay off on RDNA4:
+- `__launch_bounds__(64)` on the MoE expert GEMVs (they launch 64 threads but are compiled for 1024, so the
+  compiler caps them at 192 VGPRs and T3_2 / P5_1 spill): with 256 VGPRs the compiler unrolls further and the q4_1
+  and P5_1 kernels spill more than before (q4_1 gate/up 4 -> 70, P5_1 down 12 -> 230). Not kept.
+- T3_2 trits from a 256-entry `__constant__` table as on Metal: a divergent load per byte, pairs2-4 0.58-0.7x. The
+  constant-multiplier form above is what is kept; its pairs2-4 loss (0.85-0.9x) comes from the MROWS = 2 / 4
+  instantiations of `mg_moe_chunk_op`, whose stages the compiler hoists (gate/up spills ~200 VGPRs, the original ~130).
+  Staging the activations with scalar loads instead of float4 changed nothing.
+- A grid stride with row and column stepped by addition in the training causal conv (no 64-bit division per element):
+  fwd 1.04x, bwd_dx 0.93x. Not kept.
+
+Contract and test changes that came with the port:
+- `packed_deb_attn_wave_kernel` serves head dims 1 to 128 on every platform (`gpubase` refused those not a multiple
+  of 32, so `TestPackedDebAttnWave/Head6` and `Head30` failed on ROCm before).
+- `tests/bench`: `BenchmarkSamplingFamily_TopK` and `_SamplerRound` ran `topk_stage1/2` and `sampler_round` from an
+  ICB with device-pointer scalars. None of the three has an `_icb` twin, so on ROCm the eager kernel read the pointers
+  as its vocabulary size, faulted out of bounds and reset the driver. They now go through the math engine
+  (`GPUTopKBatch`, `SampleRound`).
+- `kv_store_kernel` reads only the rows it stores. `TestKVCache/ICBCompiler_KVChunksAvoidBigOffset` left `state[3]`
+  (activeBatch) uninitialised, so a row count from leftover memory drove reads past `k` (HIP fault 719). The test
+  zeroes its state now.
+- The grouped q4_1 MoE kernels are Metal-only (`platform/doc_test.go`); their tests in `tests/shaders` now skip with
+  the missing `MoEGroupedQ41` / `MoEGroupedTier` capability named instead of failing with "kernel not found".
+- `tests/torchref/Dockerfile` was ignored by the `.gitignore` whitelist and so never committed; it is back and
+  whitelisted.

@@ -455,85 +455,10 @@ extern "C" __global__ void clamp_icb_kernel(
     mg_clamp_op(in, out, *pNumElements, *pMinVal, *pMaxVal, id);
 }
 
-// Naive 2D convolution (NCHW), one thread per output element; kept for eager dispatch. ob = b*outChan + oc.
-// in: [batch, inChan, inH, inW] f32 read; weight: [outChan, inChan, kH, kW] f32 read; bias: [outChan] f32 read or null; out: [batch, outChan, outH, outW] f32 write; batch, inChan, outChan, inH, inW, kH, kW, sH, sW, pH, pW: conv geometry (stride s, padding p); ox, oy, ob: output column, row and batch*channel index.
-// Launch: 3D grid; x = output column, y = output row, z = batch*outChan + channel.
-__device__ __forceinline__ void mg_conv2d_op(
-    const float* in,
-    const float* weight,
-    const float* bias,
-    float* out,
-    int batch,
-    int inChan,
-    int outChan,
-    int inH,
-    int inW,
-    int kH,
-    int kW,
-    int sH,
-    int sW,
-    int pH,
-    int pW,
-    int ox,
-    int oy,
-    int ob
-) {
-    int outW = (inW + 2 * pW - kW) / sW + 1;
-    int outH = (inH + 2 * pH - kH) / sH + 1;
-    if (ox >= outW || oy >= outH || ob >= outChan * batch) return;
-
-    int oc = ob % outChan;
-    int b = ob / outChan;
-
-    float sum = bias ? bias[oc] : 0.0f;
-    for (int ic = 0; ic < inChan; ic++) {
-        for (int kh = 0; kh < kH; kh++) {
-            int iy = oy * sH - pH + kh;
-            if (iy < 0 || iy >= inH) continue;
-            for (int kw = 0; kw < kW; kw++) {
-                int ix = ox * sW - pW + kw;
-                if (ix < 0 || ix >= inW) continue;
-
-                int inIdx = ((b * inChan + ic) * inH + iy) * inW + ix;
-                int wIdx = ((oc * inChan + ic) * kH + kh) * kW + kw;
-                sum += in[inIdx] * weight[wIdx];
-            }
-        }
-    }
-    int outIdx = ((b * outChan + oc) * outH + oy) * outW + ox;
-    out[outIdx] = sum;
-}
-
-// 2D convolution (eager launch).
-// in, weight, bias, out: as mg_conv2d_op; batch, inChan, outChan, inH, inW, kH, kW, sH, sW, pH, pW: conv geometry.
-// Launch: 3D grid; x = output column, y = output row, z = batch*outChan + channel.
-extern "C" __global__ void conv2d_kernel(
-    const float* in,
-    const float* weight,
-    const float* bias,
-    float* out,
-    int batch,
-    int inChan,
-    int outChan,
-    int inH,
-    int inW,
-    int kH,
-    int kW,
-    int sH,
-    int sW,
-    int pH,
-    int pW
-) {
-    int ox = blockIdx.x * blockDim.x + threadIdx.x;
-    int oy = blockIdx.y * blockDim.y + threadIdx.y;
-    int ob = blockIdx.z;
-    mg_conv2d_op(in, weight, bias, out, batch, inChan, outChan, inH, inW, kH, kW, sH, sW, pH, pW, ox, oy, ob);
-}
-
 // Output channels computed per thread by mg_conv2d_octiled_op; core/engine/compile.compileConv2D sizes its grid for this tiling.
 #define MG_CONV_OC_TILE 8
 
-// Output-channel-tiled 2D convolution (NCHW): each thread owns MG_CONV_OC_TILE consecutive output channels, so every input float4 is loaded once and reused across all of them (cuts input traffic by ~MG_CONV_OC_TILE x; same math as the naive kernel).
+// Output-channel-tiled 2D convolution (NCHW): each thread owns MG_CONV_OC_TILE consecutive output channels, so every input float4 is loaded once and reused across all of them (cuts input traffic by ~MG_CONV_OC_TILE x; same math as one output per thread).
 // in: [batch, inChan, inH, inW] f32 read; weight: [outChan, inChan, kH, kW] f32 read; bias: [outChan] f32 read or null; out: [batch, outChan, outH, outW] f32 write; batch, inChan, outChan, inH, inW, kH, kW, sH, sW, pH, pW: conv geometry (stride s, padding p); ow, oh, idz: output column, row and batch*channel-tile index.
 // Launch: 3D grid; x = output column, y = output row, z = batch * ceil(outChan / MG_CONV_OC_TILE) + channel tile; core/engine/compile.compileConv2D writes its grid for this tiling.
 __device__ __forceinline__ void mg_conv2d_octiled_op(
@@ -629,7 +554,33 @@ __device__ __forceinline__ void mg_conv2d_octiled_op(
     }
 }
 
-// ICB twin of conv2d_kernel using the output-channel tiling (mg_conv2d_octiled_op), which core/engine/compile.compileConv2D's grid assumes. Scalars are const T* p<Name>.
+// 2D convolution (eager launch), the same output-channel-tiled reduction as conv2d_icb_kernel, so an eager convolution and a compiled one, split or not, give bit-identical outputs.
+// in, weight, bias, out: as mg_conv2d_octiled_op; batch, inChan, outChan, inH, inW, kH, kW, sH, sW, pH, pW: conv geometry.
+// Launch: 3D grid of (8, 8, 4) blocks; x = output column, y = output row, z = batch * ceil(outChan / MG_CONV_OC_TILE) + channel tile.
+extern "C" __global__ void conv2d_kernel(
+    const float* in,
+    const float* weight,
+    const float* bias,
+    float* out,
+    int batch,
+    int inChan,
+    int outChan,
+    int inH,
+    int inW,
+    int kH,
+    int kW,
+    int sH,
+    int sW,
+    int pH,
+    int pW
+) {
+    int ow = blockIdx.x * blockDim.x + threadIdx.x;
+    int oh = blockIdx.y * blockDim.y + threadIdx.y;
+    int idz = blockIdx.z * blockDim.z + threadIdx.z;
+    mg_conv2d_octiled_op(in, weight, bias, out, batch, inChan, outChan, inH, inW, kH, kW, sH, sW, pH, pW, ow, oh, idz);
+}
+
+// ICB twin of conv2d_kernel (mg_conv2d_octiled_op), which core/engine/compile.compileConv2D's grid assumes. Scalars are const T* p<Name>.
 // in, weight, bias, out: as mg_conv2d_octiled_op; pBatch, pInChan, pOutChan, pInH, pInW, pKH, pKW, pSH, pSW, pH, pW: conv geometry.
 // Launch: 3D grid; x = output column, y = output row, z = batch * ceil(outChan / MG_CONV_OC_TILE) + channel tile.
 extern "C" __global__ void conv2d_icb_kernel(
@@ -758,8 +709,23 @@ __device__ __forceinline__ void mg_conv1d_op(
     for (int k = 0; k < kernelSize; k++) {
         int ti = t * stride + k * dilation;
         if (ti < 0 || ti >= inT) continue;
-        for (int icl = 0; icl < icPerGroup; icl++) {
-            val += in[(icStart + icl) * inT + ti] * weight[wBase + icl * kernelSize + k];
+        const float* ip = in + icStart * inT + ti;
+        const float* wp = weight + wBase + k;
+        int icl = 0;
+        // Eight input / weight pairs loaded before their FMAs (one pair in flight made the channel walk latency bound);
+        // the products are added in the same channel order.
+        for (; icl + 8 <= icPerGroup; icl += 8) {
+            float x[8], w[8];
+#pragma unroll
+            for (int u = 0; u < 8; u++) {
+                x[u] = ip[(icl + u) * inT];
+                w[u] = wp[(icl + u) * kernelSize];
+            }
+#pragma unroll
+            for (int u = 0; u < 8; u++) val += x[u] * w[u];
+        }
+        for (; icl < icPerGroup; icl++) {
+            val += ip[icl * inT] * wp[icl * kernelSize];
         }
     }
     out[oc * outT + t] = val;
@@ -821,9 +787,23 @@ __device__ __forceinline__ void mg_conv_transpose1d_op(
         if (d % stride != 0) continue;
         int ti = d / stride;
         if (ti >= inT) continue;
-        for (int icl = 0; icl < icPerGroup; icl++) {
-            int ic = icStart + icl;
-            val += in[ic * inT + ti] * weight[(ic * ocPerGroup + ocl) * kernelSize + k];
+        const float* ip = in + icStart * inT + ti;
+        const float* wp = weight + (icStart * ocPerGroup + ocl) * kernelSize + k;
+        const int wStride = ocPerGroup * kernelSize;
+        int icl = 0;
+        // Eight pairs in flight, same channel order (as mg_conv1d_op).
+        for (; icl + 8 <= icPerGroup; icl += 8) {
+            float x[8], w[8];
+#pragma unroll
+            for (int u = 0; u < 8; u++) {
+                x[u] = ip[(icl + u) * inT];
+                w[u] = wp[(icl + u) * wStride];
+            }
+#pragma unroll
+            for (int u = 0; u < 8; u++) val += x[u] * w[u];
+        }
+        for (; icl < icPerGroup; icl++) {
+            val += ip[icl * inT] * wp[icl * wStride];
         }
     }
     out[oc * outT + t] = val;
@@ -1148,32 +1128,39 @@ extern "C" __global__ void slice_icb_kernel(
     mg_slice_op(in, out, *pOuterDim, *pInnerDim, *pSliceStart, *pSliceLen, id);
 }
 
+// mg_tp_pick is component i (0..3) of v, chosen by selects so that no int array is indexed at run time (which would put it
+// in local memory on CUDA, scratch on ROCm).
+__device__ __forceinline__ int mg_tp_pick(int4 v, int i) {
+    return i == 0 ? v.x : (i == 1 ? v.y : (i == 2 ? v.z : v.w));
+}
+
 // General transpose of up to 4 dims: out[outIdx] = in[inIdx] for the permutation perm over the given strides.
-// in: [totalSize] f32 read; out: [totalSize] f32 write; ndims: dimension count (<= 4); totalSize: element count; inStrides, outStrides, perm: [ndims] i32 read; id: global thread index.
+// in: [totalSize] f32 read; out: [totalSize] f32 write; ndims: dimension count (<= 4); totalSize: element count; inStrides, outStrides, perm: the first ndims components used; id: global thread index.
 // Launch: 1D, at least totalSize threads.
 __device__ __forceinline__ void mg_transpose_permute_op(
     const float* in,
     float* out,
     int ndims,
     int totalSize,
-    const int* inStrides,
-    const int* outStrides,
-    const int* perm,
+    int4 inStrides,
+    int4 outStrides,
+    int4 perm,
     int id
 ) {
     if (id >= totalSize) return;
-    if (ndims > 4) ndims = 4;
 
     int idx = id;
     int inOffset = 0;
-    int coords[4] = {0, 0, 0, 0};
-    for (int d = 0; d < ndims; d++) {
-        int s = outStrides[d];
-        coords[d] = idx / s;
-        idx %= s;
-    }
-    for (int d = 0; d < ndims; d++) {
-        inOffset += coords[d] * inStrides[perm[d]];
+    // A compile-time trip count with the ndims guard inside: the coordinates stay in registers instead of a
+    // runtime-indexed local array.
+#pragma unroll
+    for (int d = 0; d < 4; d++) {
+        if (d < ndims) {
+            int s = mg_tp_pick(outStrides, d);
+            int c = idx / s;
+            idx %= s;
+            inOffset += c * mg_tp_pick(inStrides, mg_tp_pick(perm, d));
+        }
     }
     out[id] = in[inOffset];
 }
@@ -1191,10 +1178,7 @@ extern "C" __global__ void transpose_permute_kernel(
     int4 perm
 ) {
     int id = blockIdx.x * blockDim.x + threadIdx.x;
-    int inS[4] = {inStrides.x, inStrides.y, inStrides.z, inStrides.w};
-    int outS[4] = {outStrides.x, outStrides.y, outStrides.z, outStrides.w};
-    int p[4] = {perm.x, perm.y, perm.z, perm.w};
-    mg_transpose_permute_op(in, out, ndims, totalSize, inS, outS, p, id);
+    mg_transpose_permute_op(in, out, ndims, totalSize, inStrides, outStrides, perm, id);
 }
 
 // ICB twin of transpose_permute_kernel; strides and permutation come from device buffers. Scalars are const T* p<Name>.
@@ -1210,10 +1194,8 @@ extern "C" __global__ void transpose_permute_icb_kernel(
     const int* perm
 ) {
     int id = blockIdx.x * blockDim.x + threadIdx.x;
-    int inS[4] = {inStrides[0], inStrides[1], inStrides[2], inStrides[3]};
-    int outS[4] = {outStrides[0], outStrides[1], outStrides[2], outStrides[3]};
-    int p[4] = {perm[0], perm[1], perm[2], perm[3]};
-    mg_transpose_permute_op(in, out, *pNdims, *pTotalSize, inS, outS, p, id);
+    mg_transpose_permute_op(in, out, *pNdims, *pTotalSize, make_int4(inStrides[0], inStrides[1], inStrides[2], inStrides[3]),
+        make_int4(outStrides[0], outStrides[1], outStrides[2], outStrides[3]), make_int4(perm[0], perm[1], perm[2], perm[3]), id);
 }
 
 // Concatenates two embedding streams per token: out[token] = [emb1[token], emb2[token]] (text-encoder dual embeddings).
@@ -1883,62 +1865,231 @@ extern "C" __global__ void stft_custom_window_kernel(
     mg_stft_custom_window_op(in, window, out, batch, signalLen, fftSize, hopSize, windowSize, b, frameIdx, freqIdx);
 }
 
-// Single-pass top-K per row by K rounds of block argmax, masking each winner in place.
-// logits: [B, vocab] f32 read/write (winners masked); outVals: [B, K] f32 write (descending); outIdx: [B, K] i32 write; vocabSize: row length; K: results per row.
-// Launch: one block of 256 threads per row.
-extern "C" __global__ void topk_batch_kernel(
-    float* logits,   // [B x vocab] — masked in place
-    float* outVals,  // [B x K] descending
-    int* outIdx,     // [B x K]
-    int vocabSize,
-    int K
+// Order-preserving key of a logit: a larger float gives a larger key, -0 is folded onto +0 so the two tie as they do
+// under a float compare.
+// v: logit.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ unsigned int mg_topk_key(float v) {
+    unsigned int b = __float_as_uint(v);
+    if ((b & 0x7fffffffu) == 0u) b = 0u;
+    return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
+}
+
+// Whether a logit can be selected: neither NaN nor -inf (both read as "no candidate"); a bit test, since fast math
+// may fold a float NaN test away.
+// v: logit.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ bool mg_topk_valid(float v) {
+    unsigned int b = __float_as_uint(v);
+    return (b & 0x7fffffffu) <= 0x7f800000u && b != 0xff800000u;
+}
+
+// Maximum (isMin false) or minimum (isMin true) of v over a 32-lane group; every lane gets the result.
+// v: this lane's value; isMin: minimum instead of maximum.
+// Group-level helper, called by all 32 lanes of the group (32-lane groups on wave32 and wave64 alike).
+__device__ __forceinline__ unsigned int mg_topk_grp_ext(unsigned int v, bool isMin) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        unsigned int w = __shfl_xor_sync(0xffffffffu, v, o, 32);
+        v = isMin ? min(v, w) : max(v, w);
+    }
+    return v;
+}
+
+// Inclusive prefix sum of v over a 32-lane group (lane l gets the sum of lanes 0..l).
+// v: this lane's value; lane: lane in the group.
+// Group-level helper, called by all 32 lanes of the group.
+__device__ __forceinline__ unsigned int mg_topk_grp_incl(unsigned int v, unsigned int lane) {
+#pragma unroll
+    for (int d = 1; d < 32; d <<= 1) {
+        unsigned int w = __shfl_up_sync(0xffffffffu, v, d, 32);
+        if (lane >= (unsigned int)d) v += w;
+    }
+    return v;
+}
+
+// Shared memory of mg_topk_range: per-group histograms, the gather counter and list, per-group scratch.
+struct MgTopKShared {
+    unsigned int hist[2048];
+    unsigned int cnt;
+    unsigned long long cc[256];
+    unsigned int red[16];
+    unsigned int ctl[4];
+};
+
+// Top K of V[lo, hi) into outV/outI (descending by value, ties by lowest position), masking every winner in V to
+// -inf; slots past the valid entries get (-inf, -1).
+// V: [hi] f32 read/write; ids: [hi] i32 read when useIds; lo, hi: range; K: results; outV, outI: [K] write; sm: block scratch; tId: thread index (0..255).
+// Launch: called by all 256 threads of the block (8 groups of 32 lanes); contains block barriers.
+// Works in blocks of 256 ranks: per block an 8-bit radix select finds the threshold key (four histogram passes over
+// the range instead of one pass per rank), the entries above it and the lowest-position ties at it are gathered, and
+// a rank sort places them. A block of one rank is a plain arg max. The index of position j is ids[j] when useIds.
+__device__ __forceinline__ void mg_topk_range(
+    float* V, const int* ids, bool useIds, unsigned int lo, unsigned int hi, unsigned int K,
+    float* outV, int* outI, MgTopKShared& sm, unsigned int tId
 ) {
-    __shared__ float s_v[256];
-    __shared__ int s_i[256];
-    int row = blockIdx.x;
-    float* L = logits + (size_t)row * (size_t)vocabSize;
-    for (int k = 0; k < K; k++) {
-        float best = -INFINITY;
-        int bi = -1;
-        for (int i = threadIdx.x; i < vocabSize; i += blockDim.x) {
-            float v = L[i];
-            if (v > best) { best = v; bi = i; }
-        }
-        s_v[threadIdx.x] = best;
-        s_i[threadIdx.x] = bi;
-        __syncthreads();
-        for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
-            if ((int)threadIdx.x < s && s_v[threadIdx.x + s] > s_v[threadIdx.x]) {
-                s_v[threadIdx.x] = s_v[threadIdx.x + s];
-                s_i[threadIdx.x] = s_i[threadIdx.x + s];
+    const unsigned int sg = tId / 32u, lane = tId % 32u;
+    for (unsigned int done = 0; done < K; done += 256u) {
+        const unsigned int kb = min(256u, K - done);
+        if (kb == 1u) {
+            unsigned int bk = 0u, bj = 0xffffffffu;
+            for (unsigned int i = lo + tId; i < hi; i += 256u) {
+                const float v = V[i];
+                const unsigned int k = mg_topk_key(v);
+                if (mg_topk_valid(v) && k > bk) { bk = k; bj = i; }
+            }
+            const unsigned int mk = mg_topk_grp_ext(bk, false);
+            const unsigned int mj = mg_topk_grp_ext(bk == mk ? bj : 0xffffffffu, true);
+            if (lane == 0u) { sm.red[sg] = mk; sm.red[8u + sg] = mj; }
+            __syncthreads();
+            if (tId == 0u) {
+                unsigned int ck = 0u, cj = 0xffffffffu;
+                for (unsigned int s = 0; s < 8u; s++) {
+                    const unsigned int k = sm.red[s], j = sm.red[8u + s];
+                    if (k > ck || (k == ck && j < cj)) { ck = k; cj = j; }
+                }
+                if (ck != 0u) {
+                    outV[done] = V[cj];
+                    outI[done] = useIds ? ids[cj] : (int)cj;
+                    V[cj] = -INFINITY;
+                } else {
+                    outV[done] = -INFINITY;
+                    outI[done] = -1;
+                }
             }
             __syncthreads();
+            continue;
         }
-        if (threadIdx.x == 0) {
-            outVals[(size_t)row * (size_t)K + k] = s_v[0];
-            outIdx[(size_t)row * (size_t)K + k] = s_i[0];
-            if (s_i[0] >= 0) L[s_i[0]] = -INFINITY;
+
+        // Radix select: after the four passes prefix is the kb-th largest key, gt the entries above it, need the ties
+        // at it to take and ties all of them. takeAll when the range holds no more than kb valid entries.
+        unsigned int prefix = 0u, need = kb, gt = 0u, ties = 0u;
+        bool takeAll = false;
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            const unsigned int hiMask = shift == 24 ? 0u : (0xffffffffu << (unsigned int)(shift + 8));
+            for (unsigned int b = tId; b < 2048u; b += 256u) sm.hist[b] = 0u;
+            __syncthreads();
+            unsigned int* h = sm.hist + sg * 256u;
+            for (unsigned int i = lo + tId; i < hi; i += 256u) {
+                const float v = V[i];
+                const unsigned int k = mg_topk_key(v);
+                if (mg_topk_valid(v) && (k & hiMask) == prefix) atomicAdd(&h[(k >> (unsigned int)shift) & 255u], 1u);
+            }
+            __syncthreads();
+            // Thread t holds bin 255 - t, so the inclusive prefix over threads counts the entries at or above a bin.
+            const unsigned int bin = 255u - tId;
+            unsigned int c = 0u;
+            for (unsigned int s = 0; s < 8u; s++) c += sm.hist[s * 256u + bin];
+            unsigned int incl = mg_topk_grp_incl(c, lane);
+            if (lane == 31u) sm.red[sg] = incl;
+            __syncthreads();
+            unsigned int total = 0u;
+            for (unsigned int s = 0; s < 8u; s++) {
+                const unsigned int r = sm.red[s];
+                if (s < sg) incl += r;
+                total += r;
+            }
+            if (shift == 24 && total <= kb) {
+                takeAll = true;
+                break;
+            }
+            if (incl >= need && incl - c < need) { sm.ctl[0] = bin; sm.ctl[1] = incl - c; sm.ctl[2] = c; }
+            __syncthreads();
+            const unsigned int d = sm.ctl[0], above = sm.ctl[1];
+            ties = sm.ctl[2];
+            gt += above;
+            need -= above;
+            prefix |= d << (unsigned int)shift;
+        }
+
+        if (tId == 0u) sm.cnt = 0u;
+        __syncthreads();
+        const bool allTies = takeAll || ties == need;
+        for (unsigned int i = lo + tId; i < hi; i += 256u) {
+            const float v = V[i];
+            const unsigned int k = mg_topk_key(v);
+            if (mg_topk_valid(v) && (takeAll || k > prefix || (allTies && k == prefix))) {
+                const unsigned int p = atomicAdd(&sm.cnt, 1u);
+                sm.cc[p] = ((unsigned long long)k << 32) | (unsigned long long)(~i);
+            }
+        }
+        if (!allTies) {
+            // More ties at the threshold than ranks left: take them in position order, one 256-wide tile at a time.
+            unsigned int taken = 0u;
+            for (unsigned int base = lo; base < hi && taken < need; base += 256u) {
+                const unsigned int i = base + tId;
+                bool t = false;
+                if (i < hi) {
+                    const float v = V[i];
+                    t = mg_topk_valid(v) && mg_topk_key(v) == prefix;
+                }
+                const unsigned int p = mg_topk_grp_incl((unsigned int)t, lane) - (unsigned int)t;
+                if (lane == 31u) sm.red[sg] = p + (unsigned int)t;
+                __syncthreads();
+                unsigned int off = 0u, tot = 0u;
+                for (unsigned int s = 0; s < 8u; s++) {
+                    const unsigned int r = sm.red[s];
+                    if (s < sg) off += r;
+                    tot += r;
+                }
+                if (t && taken + off + p < need) sm.cc[gt + taken + off + p] = ((unsigned long long)prefix << 32) | (unsigned long long)(~i);
+                taken += tot;
+                __syncthreads();
+            }
         }
         __syncthreads();
+        const unsigned int cnt = takeAll ? sm.cnt : kb;
+        if (tId < cnt) {
+            const unsigned long long c = sm.cc[tId];
+            unsigned int rank = 0u;
+            for (unsigned int u = 0; u < cnt; u++) rank += (unsigned int)(sm.cc[u] > c);
+            const unsigned int j = ~(unsigned int)c;
+            outV[done + rank] = V[j];
+            outI[done + rank] = useIds ? ids[j] : (int)j;
+            V[j] = -INFINITY;
+        } else if (tId < kb) {
+            outV[done + tId] = -INFINITY;
+            outI[done + tId] = -1;
+        }
+        __syncthreads();
+        if (cnt < kb) {
+            for (unsigned int r = done + kb + tId; r < K; r += 256u) {
+                outV[r] = -INFINITY;
+                outI[r] = -1;
+            }
+            return;
+        }
     }
 }
 
-// Two-stage top-K, stage 1: each (group, row) block extracts the top K of its vocab chunk by K rounds of block argmax, masking winners in place.
+// Single-pass top-K per row (mg_topk_range over the whole row), masking each winner in place.
+// logits: [B, vocab] f32 read/write (winners masked); outVals: [B, K] f32 write (descending); outIdx: [B, K] i32 write; vocabSize: row length; K: results per row.
+// Launch: one block of 256 threads per row.
+extern "C" __global__ void topk_batch_kernel(
+    float* logits,
+    float* outVals,
+    int* outIdx,
+    int vocabSize,
+    int K
+) {
+    __shared__ MgTopKShared sm;
+    unsigned int row = blockIdx.x;
+    mg_topk_range(logits + (size_t)row * (size_t)vocabSize, nullptr, false, 0u, (unsigned int)vocabSize, (unsigned int)K,
+                  outVals + (size_t)row * (size_t)K, outIdx + (size_t)row * (size_t)K, sm, threadIdx.x);
+}
+
+// Two-stage top-K, stage 1: each (group, row) block extracts the top K of its vocab chunk (mg_topk_range), masking winners in place.
 // logits: [B, vocab] f32 read/write; partV: [B, G, K] f32 write; partI: [B, G, K] i32 write; vocabSize: row length; K: candidates per group; G: groups per row.
 // Launch: (G, B) blocks of 256 threads.
 extern "C" __global__ void topk_stage1_kernel(
-    float* logits,              // [B x vocab] -- masked in place
-    float* partV,               // [B x G x K]
-    int* partI,                 // [B x G x K]
+    float* logits,
+    float* partV,
+    int* partI,
     unsigned int vocabSize,
     unsigned int K,
     unsigned int G
 ) {
-    __shared__ float s_v[256];
-    __shared__ int s_i[256];
-
-    unsigned int tId = threadIdx.x;
-    unsigned int tgSize = blockDim.x;
+    __shared__ MgTopKShared sm;
     unsigned int g = blockIdx.x;
     unsigned int row = blockIdx.y;
     unsigned int chunk = (vocabSize + G - 1u) / G;
@@ -1946,80 +2097,26 @@ extern "C" __global__ void topk_stage1_kernel(
     if (lo >= vocabSize) lo = vocabSize;
     unsigned int hi = lo + chunk;
     if (hi > vocabSize) hi = vocabSize;
-
-    float* L = logits + (size_t)row * (size_t)vocabSize;
     size_t outBase = ((size_t)row * (size_t)G + (size_t)g) * (size_t)K;
-
-    for (unsigned int k = 0; k < K; k++) {
-        float best = -INFINITY;
-        int bi = -1;
-        for (unsigned int i = lo + tId; i < hi; i += tgSize) {
-            float v = L[i];
-            if (v > best) { best = v; bi = (int)i; }
-        }
-        s_v[tId] = best;
-        s_i[tId] = bi;
-        __syncthreads();
-        for (unsigned int s = tgSize >> 1; s > 0; s >>= 1) {
-            if (tId < s && s_v[tId + s] > s_v[tId]) {
-                s_v[tId] = s_v[tId + s];
-                s_i[tId] = s_i[tId + s];
-            }
-            __syncthreads();
-        }
-        if (tId == 0) {
-            partV[outBase + k] = s_v[0];
-            partI[outBase + k] = s_i[0];
-            if (s_i[0] >= 0) L[s_i[0]] = -INFINITY;
-        }
-        __syncthreads();
-    }
+    // Chunks are disjoint, so masking here cannot affect another group.
+    mg_topk_range(logits + (size_t)row * (size_t)vocabSize, nullptr, false, lo, hi, K, partV + outBase, partI + outBase, sm, threadIdx.x);
 }
 
-// Two-stage top-K, stage 2: merges the G*K stage-1 candidates of each row into the final top K.
+// Two-stage top-K, stage 2: merges the G*K stage-1 candidates of each row into the final top K (mg_topk_range; ties by candidate position, which is vocab order).
 // partV: [B, G*K] f32 read/write (winners masked); partI: [B, G*K] i32 read; outVals: [B, K] f32 write (descending); outIdx: [B, K] i32 write; nCand: G*K; K: results per row.
 // Launch: one block of 256 threads per row.
 extern "C" __global__ void topk_stage2_kernel(
-    float* partV,               // [B x G*K] -- masked in place
+    float* partV,
     int* partI,
-    float* outVals,             // [B x K] descending
-    int* outIdx,                // [B x K]
-    unsigned int nCand,         // G*K
+    float* outVals,
+    int* outIdx,
+    unsigned int nCand,
     unsigned int K
 ) {
-    __shared__ float s_v[256];
-    __shared__ int s_i[256];
+    __shared__ MgTopKShared sm;
     unsigned int row = blockIdx.x;
-    unsigned int tId = threadIdx.x;
-    unsigned int tgSize = blockDim.x;
-    float* PV = partV + (size_t)row * (size_t)nCand;
-    int* PI = partI + (size_t)row * (size_t)nCand;
-
-    for (unsigned int k = 0; k < K; k++) {
-        float best = -INFINITY;
-        int bj = -1;
-        for (unsigned int j = tId; j < nCand; j += tgSize) {
-            float v = PV[j];
-            if (v > best) { best = v; bj = (int)j; }
-        }
-        s_v[tId] = best;
-        s_i[tId] = bj;
-        __syncthreads();
-        for (unsigned int s = tgSize >> 1; s > 0; s >>= 1) {
-            if (tId < s && s_v[tId + s] > s_v[tId]) {
-                s_v[tId] = s_v[tId + s];
-                s_i[tId] = s_i[tId + s];
-            }
-            __syncthreads();
-        }
-        if (tId == 0) {
-            int j = s_i[0];
-            outVals[(size_t)row * (size_t)K + k] = s_v[0];
-            outIdx[(size_t)row * (size_t)K + k] = (j >= 0) ? PI[j] : -1;
-            if (j >= 0) PV[j] = -INFINITY;
-        }
-        __syncthreads();
-    }
+    mg_topk_range(partV + (size_t)row * (size_t)nCand, partI + (size_t)row * (size_t)nCand, true, 0u, nCand, K,
+                  outVals + (size_t)row * (size_t)K, outIdx + (size_t)row * (size_t)K, sm, threadIdx.x);
 }
 
 // Dequantises one element of a Q4_K super-block (the PLE token-embedding table).

@@ -460,29 +460,26 @@ struct mg_gemv_q6_K {
         }
         return f;
     }
+    // The 6-bit value is assembled as an integer (low nibble | two high bits << 4) and converted once: one dot per group,
+    // the -32 offset folded into the activation sum.
     __device__ __forceinline__ static float apply(const Frag& f, const Stage& s) {
-        const float inv16 = 1.0f / 16.0f;
         float acc = 0.0f;
 #pragma unroll
         for (unsigned hb = 0; hb < 2u; ++hb) {
-            float nA[4], nB[4], mA[4], mB[4], h0[4], h1[4], h2[4], h3[4];
+            float q0[4], q1[4], q2[4], q3[4];
 #pragma unroll
             for (int e = 0; e < 4; ++e) {
                 unsigned A = f.A[hb][e], B = f.B[hb][e], H = f.H[hb][e];
-                nA[e] = (float)(A & 0x0Fu);
-                nB[e] = (float)(B & 0x0Fu);
-                mA[e] = (float)(A & 0xF0u);
-                mB[e] = (float)(B & 0xF0u);
-                h0[e] = (float)((H >> 0u) & 3u);
-                h1[e] = (float)((H >> 2u) & 3u);
-                h2[e] = (float)((H >> 4u) & 3u);
-                h3[e] = (float)((H >> 6u) & 3u);
+                q0[e] = (float)((A & 0x0Fu) | ((H << 4u) & 0x30u));
+                q1[e] = (float)((B & 0x0Fu) | ((H << 2u) & 0x30u));
+                q2[e] = (float)((A >> 4u) | (H & 0x30u));
+                q3[e] = (float)((B >> 4u) | ((H >> 2u) & 0x30u));
             }
             unsigned g0 = hb << 2;
-            acc += f.sc[hb][0] * (mg_kq_dot4(s.yv[g0 + 0u], nA) + 16.0f * mg_kq_dot4(s.yv[g0 + 0u], h0) - 32.0f * s.sy[g0 + 0u]);
-            acc += f.sc[hb][1] * (mg_kq_dot4(s.yv[g0 + 1u], nB) + 16.0f * mg_kq_dot4(s.yv[g0 + 1u], h1) - 32.0f * s.sy[g0 + 1u]);
-            acc += f.sc[hb][2] * (mg_kq_dot4(s.yv[g0 + 2u], mA) * inv16 + 16.0f * mg_kq_dot4(s.yv[g0 + 2u], h2) - 32.0f * s.sy[g0 + 2u]);
-            acc += f.sc[hb][3] * (mg_kq_dot4(s.yv[g0 + 3u], mB) * inv16 + 16.0f * mg_kq_dot4(s.yv[g0 + 3u], h3) - 32.0f * s.sy[g0 + 3u]);
+            acc += f.sc[hb][0] * (mg_kq_dot4(s.yv[g0 + 0u], q0) - 32.0f * s.sy[g0 + 0u]);
+            acc += f.sc[hb][1] * (mg_kq_dot4(s.yv[g0 + 1u], q1) - 32.0f * s.sy[g0 + 1u]);
+            acc += f.sc[hb][2] * (mg_kq_dot4(s.yv[g0 + 2u], q2) - 32.0f * s.sy[g0 + 2u]);
+            acc += f.sc[hb][3] * (mg_kq_dot4(s.yv[g0 + 3u], q3) - 32.0f * s.sy[g0 + 3u]);
         }
         return acc;
     }
@@ -598,7 +595,7 @@ __device__ __forceinline__ void mg_gemv_entry(const float* x, const unsigned cha
     mg_gemv_unified<Q, NR>(x, w, out, residual, (int)inDim, (int)outDim, firstRow, lane);
 }
 
-// Shared body of the gemv_batched_<fmt> kernels: batched GEMV with batchM clamped to 1..16 and rounded up to the next power of two (surplus columns clamped and discarded).
+// Shared body of the gemv_batched_<fmt> kernels: batched GEMV with batchM clamped to 1..16 and rounded up to the next of 1, 2, 3, 4, 6, 8, 12, 16 (surplus columns clamped and discarded).
 // x: [batchM, inDim] f32 read; w: quantised weight bytes; out: [batchM, outDim] f32 write; batchM: column count; inDim, outDim: matrix shape.
 // Launch: 1D, ceil(outDim / (2*NR)) blocks of 64 threads.
 template <typename Q, int NR>
@@ -613,10 +610,16 @@ __device__ __forceinline__ void mg_gemv_batched_entry(const float* x, const unsi
         mg_gemv_batched_unified<Q, NR, 1>(x, w, out, M, (int)inDim, (int)outDim, firstRow, lane);
     } else if (M <= 2) {
         mg_gemv_batched_unified<Q, NR, 2>(x, w, out, M, (int)inDim, (int)outDim, firstRow, lane);
+    } else if (M <= 3) {
+        mg_gemv_batched_unified<Q, NR, 3>(x, w, out, M, (int)inDim, (int)outDim, firstRow, lane);
     } else if (M <= 4) {
         mg_gemv_batched_unified<Q, NR, 4>(x, w, out, M, (int)inDim, (int)outDim, firstRow, lane);
+    } else if (M <= 6) {
+        mg_gemv_batched_unified<Q, NR, 6>(x, w, out, M, (int)inDim, (int)outDim, firstRow, lane);
     } else if (M <= 8) {
         mg_gemv_batched_unified<Q, NR, 8>(x, w, out, M, (int)inDim, (int)outDim, firstRow, lane);
+    } else if (M <= 12) {
+        mg_gemv_batched_unified<Q, NR, 12>(x, w, out, M, (int)inDim, (int)outDim, firstRow, lane);
     } else {
         mg_gemv_batched_unified<Q, NR, 16>(x, w, out, M, (int)inDim, (int)outDim, firstRow, lane);
     }

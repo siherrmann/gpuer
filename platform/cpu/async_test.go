@@ -195,3 +195,29 @@ func TestCapturedGraph_Release(t *testing.T) {
 		assert.NotPanics(t, g.Release)
 	})
 }
+
+func TestDriver_MapHost(t *testing.T) {
+	t.Run("writes through the pointer land in the host range", func(t *testing.T) {
+		host := make([]byte, 64)
+		ptr, err := NewDriver().MapHost(host)
+		require.NoError(t, err)
+		assert.Equal(t, int64(64), ptr.Size())
+		ptr.(*DevicePtr).Bytes()[5] = 0x7F
+		assert.Equal(t, byte(0x7F), host[5])
+	})
+	t.Run("an empty range is an error", func(t *testing.T) {
+		_, err := NewDriver().MapHost(nil)
+		assert.ErrorContains(t, err, "empty host range")
+	})
+}
+
+func TestDriver_UnmapHost(t *testing.T) {
+	t.Run("leaves the host range intact", func(t *testing.T) {
+		d := NewDriver()
+		host := []byte{1, 2, 3}
+		ptr, err := d.MapHost(host)
+		require.NoError(t, err)
+		assert.NoError(t, d.UnmapHost(ptr))
+		assert.Equal(t, []byte{1, 2, 3}, host)
+	})
+}

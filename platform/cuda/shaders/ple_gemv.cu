@@ -30,8 +30,31 @@ extern "C" __global__ void ple_proj_gemv_icb_kernel(
 #pragma unroll
             for (int m = 0; m < MG_PLE_GEMV_MAXM; ++m) acc[m] = 0.0f;
             if (vec4) {
-#pragma unroll 4
-                for (int k = (int)lane * 4; k < dimK; k += (int)32 * 4) {
+                const int step = (int)32 * 4;
+                int k = (int)lane * 4;
+                // Four weight float4s in flight per lane before their FMAs; per row the same additions in the same order
+                // as one step at a time.
+                for (; k + 3 * step < dimK; k += 4 * step) {
+                    const float4 w0 = *(const float4*)(wr + k);
+                    const float4 w1 = *(const float4*)(wr + k + step);
+                    const float4 w2 = *(const float4*)(wr + k + 2 * step);
+                    const float4 w3 = *(const float4*)(wr + k + 3 * step);
+#pragma unroll
+                    for (int m = 0; m < MG_PLE_GEMV_MAXM; ++m) {
+                        if (m < mc) {
+                            const float* xr = inA + (size_t)(m0 + m) * (size_t)dimK + k;
+                            const float4 x0 = *(const float4*)(xr);
+                            const float4 x1 = *(const float4*)(xr + step);
+                            const float4 x2 = *(const float4*)(xr + 2 * step);
+                            const float4 x3 = *(const float4*)(xr + 3 * step);
+                            acc[m] += (w0.x * x0.x + w0.y * x0.y) + (w0.z * x0.z + w0.w * x0.w);
+                            acc[m] += (w1.x * x1.x + w1.y * x1.y) + (w1.z * x1.z + w1.w * x1.w);
+                            acc[m] += (w2.x * x2.x + w2.y * x2.y) + (w2.z * x2.z + w2.w * x2.w);
+                            acc[m] += (w3.x * x3.x + w3.y * x3.y) + (w3.z * x3.z + w3.w * x3.w);
+                        }
+                    }
+                }
+                for (; k < dimK; k += step) {
                     const float4 w = *(const float4*)(wr + k);
 #pragma unroll
                     for (int m = 0; m < MG_PLE_GEMV_MAXM; ++m) {

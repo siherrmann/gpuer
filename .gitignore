@@ -4,6 +4,7 @@
 !*.*
 !Makefile
 !LICENSE
+!Dockerfile
 # Fuzz corpus seeds are part of the tests and their file names have no extension
 !**/testdata/fuzz/**/*
 

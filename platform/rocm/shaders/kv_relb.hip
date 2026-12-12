@@ -4,22 +4,22 @@
 #include "common.hip"
 #include "attention.hip"
 
-// Loads four consecutive fp32 K/V values of one cached row.
-// row: first float of the row read; d4: float4 index.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ float4 mg_relb_load4(const float* row, int d4) {
-    return ((const float4*)row)[d4];
-}
+// The key policy of mg_fd_walk (attention) for the relative-position bias: every key of the split is seen and lane
+// i < nRel adds rel_q[i] * relTable[d][i], d = qPos - s, while d < extent (the walk sums the lanes with the dot product).
+// table: [extent, nRel] f32; relLane: this lane's rel_q entry; qPos, extent, nRel: the row's position and the table shape.
+struct MgFdRelBiasKeys {
+    const float* table;
+    float relLane;
+    int qPos, extent, nRel;
+    __device__ __forceinline__ bool sees(int s) const { return true; }
+    __device__ __forceinline__ float bias(int s, unsigned int lane) const {
+        const int dist = qPos - s;
+        return (dist < extent && (int)lane < nRel) ? relLane * table[(size_t)dist * (size_t)nRel + lane] : 0.0f;
+    }
+    __device__ __forceinline__ bool masks() const { return false; }
+};
 
-// Loads four consecutive values of one quantized cached row (dequantized as consumed).
-// row: first block of the row read; d4: float4 index.
-// Per-thread helper, no launch geometry.
-template <typename BLK>
-__device__ __forceinline__ float4 mg_relb_load4(const BLK* row, int d4) {
-    return mg_attn_dequant4(row + (d4 >> 3), (d4 * 4) & 31);
-}
-
-// Batched split-KV decode attention with the Inkling 2 relative-position bias, partial pass: as flash_decode_partial_kernel, with score(q, s) = scale <q, k_s> + (d < extent ? <rel_q, relTable[d]> : 0), d = pos(q) - s. UNIT is 1 for fp32 rows (T = float) and 32 for quantized blocks (T = block type); the bias term is folded into the same 32-lane reduction as the dot product.
+// Batched split-KV decode attention with the Inkling 2 relative-position bias, partial pass: as flash_decode_partial_kernel, with score(q, s) = scale <q, k_s> + (d < extent ? <rel_q, relTable[d]> : 0), d = pos(q) - s. UNIT is 1 for fp32 rows (T = float) and 32 for quantized blocks (T = block type); the bias term is folded into the same 32-lane reduction as the dot product. The walk takes blocks of 4 keys at headDim 128 (mg_fd_walk<4>): relBiasGrid runs a group per (row, head) through all its splits, so the bias loads of larger blocks cost more than they save.
 // q: [B, nHeads, headDim] f32 read; kCache, vCache: K/V rows read; partials: [B * nHeads * MG_FA_MAX_SPLITS, headDim + 2] f32 write; state: u32 state block read; rel: [B, nHeads, nRel] f32 read; relTable: [extent, nRel] f32 read; pB, pNHeads, pNKVHeads, pHeadDim: shape; pWindowSize: sliding window (0 = none); pScale: score scale; pSoftcap: unused (0); pCircularWindow: ring length (0 = linear); pNRel (<= 32), pExtent: bias table shape; seqPos: [B] i32 per-row positions.
 // Launch: 1D, any block count, block size a multiple of 32; one 32-lane group per (row, head, split) grid-strided.
 template <typename T, int UNIT>
@@ -73,61 +73,17 @@ __device__ __forceinline__ void mg_fd_partial_relb(
         int s0 = sStart + (int)sp * chunk;
         int s1 = min(s0 + chunk, seqLen);
 
-        const float4* qVec4 = (const float4*)(q + (size_t)bh * (size_t)hd);
         float relLane = ((int)simdLane < nRel) ? rel[(size_t)bh * (size_t)nRel + simdLane] : 0.0f;
         float* pOut = partials + (size_t)(bh * nSplits + sp) * (size_t)pstride;
         size_t kvHeadStride = (circularWindow != 0u) ? (size_t)circularWindow : (size_t)maxSeqLen;
         size_t kvSeqBase = (size_t)b * perSeq + ((size_t)kvHead * kvHeadStride) * (size_t)unitsPerRow;
 
-        float m = -1e30f;
-        float l = 0.0f;
-        float oLocal[16];
-#pragma unroll
-        for (int i = 0; i < 16; i++) oLocal[i] = 0.0f;
-
-        for (int s = s0; s < s1; s++) {
-            int slot = (circularWindow != 0u) ? (s % (int)circularWindow) : s;
-            const T* kRow = kCache + kvSeqBase + (size_t)slot * (size_t)unitsPerRow;
-            const T* vRow = vCache + kvSeqBase + (size_t)slot * (size_t)unitsPerRow;
-
-            float part = 0.0f;
-            for (int d4 = (int)simdLane; d4 < hd4; d4 += 32) {
-                part += mg_attn_dot4(qVec4[d4], mg_relb_load4(kRow, d4));
-            }
-            part *= scale;
-            int dist = qPos - s;
-            if (dist < extent && (int)simdLane < nRel) part += relLane * relTable[(size_t)dist * (size_t)nRel + simdLane];
-            float score = mg_attn_simd_sum(part);
-
-            float nm = fmaxf(m, score);
-            float alpha = expf(m - nm);
-            float beta = expf(score - nm);
-            l = l * alpha + beta;
-            m = nm;
-#pragma unroll
-            for (int i4 = 0; i4 < 4; i4++) {
-                int d4 = (int)simdLane + i4 * 32;
-                if (d4 >= hd4) continue;
-                float4 vv = mg_relb_load4(vRow, d4);
-                oLocal[i4 * 4 + 0] = oLocal[i4 * 4 + 0] * alpha + beta * vv.x;
-                oLocal[i4 * 4 + 1] = oLocal[i4 * 4 + 1] * alpha + beta * vv.y;
-                oLocal[i4 * 4 + 2] = oLocal[i4 * 4 + 2] * alpha + beta * vv.z;
-                oLocal[i4 * 4 + 3] = oLocal[i4 * 4 + 3] * alpha + beta * vv.w;
-            }
-        }
-
-        if (s0 >= s1) { m = -1e30f; l = 0.0f; }
-        if (simdLane == 0) { pOut[0] = m; pOut[1] = l; }
-#pragma unroll
-        for (int i4 = 0; i4 < 4; i4++) {
-            int d4 = (int)simdLane + i4 * 32;
-            if (d4 >= hd4) continue;
-            int dBase = d4 * 4;
-            pOut[2 + dBase + 0] = oLocal[i4 * 4 + 0];
-            pOut[2 + dBase + 1] = oLocal[i4 * 4 + 1];
-            pOut[2 + dBase + 2] = oLocal[i4 * 4 + 2];
-            pOut[2 + dBase + 3] = oLocal[i4 * 4 + 3];
-        }
+        float m, l;
+        float4 o[4];
+        const auto kv = mg_fd_kv(kCache + kvSeqBase, vCache + kvSeqBase, unitsPerRow);
+        const MgFdRelBiasKeys keys = {relTable, relLane, qPos, extent, nRel};
+        mg_fd_walk<4>(kv, keys, q + (size_t)bh * (size_t)hd, hd4, s0, s1, (int)circularWindow, scale, 0.0f, simdLane, m, l, o);
+        mg_fd_store_record(pOut, hd4, s0, s1, m, l, o, simdLane);
     }
 }
 
@@ -196,35 +152,7 @@ extern "C" __global__ void flash_decode_merge_rsink_kernel(
 
     for (unsigned int bh = globalSimdId; bh < totalBH; bh += totalSimdGroups) {
         const float* base = partials + (size_t)(bh * nSplits) * (size_t)pstride;
-        const float sinkV = sinks[bh];
-
-        float m = sinkV;
-        for (unsigned int sp = 0; sp < nSplits; sp++) {
-            m = fmaxf(m, base[(size_t)sp * (size_t)pstride + 0]);
-        }
-        float l = expf(sinkV - m);
-        float acc[16];
-#pragma unroll
-        for (int i = 0; i < 16; i++) acc[i] = 0.0f;
-        for (unsigned int sp = 0; sp < nSplits; sp++) {
-            const float* p = base + (size_t)sp * (size_t)pstride;
-            // An empty split (l = 0, past the row's own split count) adds exactly zero; skipping it saves its reads.
-            if (p[1] == 0.0f) continue;
-            float w = expf(p[0] - m);
-            l += p[1] * w;
-#pragma unroll
-            for (int i = 0; i < 16; i++) {
-                int d = (int)simdLane + i * 32;
-                if (d < hd) acc[i] += p[2 + d] * w;
-            }
-        }
-        float inv = (l > 0.0f) ? (1.0f / l) : 1.0f;
-        float* outRow = out + (size_t)bh * (size_t)hd;
-#pragma unroll
-        for (int i = 0; i < 16; i++) {
-            int d = (int)simdLane + i * 32;
-            if (d < hd) outRow[d] = acc[i] * inv;
-        }
+        mg_fd_merge(base, pstride, hd, simdLane, out + (size_t)bh * (size_t)hd, true, sinks[bh]);
     }
 }
 
