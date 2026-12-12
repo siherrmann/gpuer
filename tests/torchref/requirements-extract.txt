@@ -1,0 +1,15 @@
+# Python reference stack for modelrunner/modalities/extract (GLiNER + GLiREL). It is installed INTO THE DOCKER IMAGE
+# (Dockerfile in this directory, python:3.11-slim + torch 2.5.1 CPU); no Python is installed on the host. Exact pins below
+# (W26 fixtures were produced with Python 3.14 / torch 2.15 / numpy 2.5.4 -- the same gliner/glirel/transformers pins;
+# requirements-extract.lock.txt is that historic full freeze, kept for the record).
+#
+# glirel 1.2.1 imports loguru without declaring it.
+transformers==4.57.1        # 5.x changed the slow/fast DebertaV2 tokenizer constructors (glirel needs word_ids from the fast one)
+tokenizers==0.22.2
+huggingface_hub==0.36.2
+safetensors==0.8.0
+sentencepiece==0.2.2
+protobuf==7.36.2            # spm.model -> fast tokenizer conversion
+gliner==0.2.29
+glirel==1.2.1
+loguru==0.7.3

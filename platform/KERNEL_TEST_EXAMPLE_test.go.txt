@@ -1,0 +1,48 @@
+package shaders
+
+import (
+	"fmt"
+	"math"
+	"testing"
+
+	"github.com/siherrmann/gpuer/tests/harness"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestSoftcapKernel(t *testing.T) {
+	h := harness.New(t)
+	defer h.Close()
+
+	cases := []struct {
+		name   string
+		n      int
+		capVal float32
+		lo, hi float32
+	}{
+		{"SmallInputs", 1000, 30, -2, 2},
+		{"SaturatingInputs", 4096, 5, -100, 100},
+		{"NotMultipleOfBlock", 257, 30, -50, 50},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := harness.GenerateRandomFloats(1001, tc.n, tc.lo, tc.hi)
+			dIn := h.AllocAndUploadFloats(t, in)
+			dOut := h.AllocDevice(t, int64(tc.n*4))
+			defer func() {
+				_ = h.Driver.Free(dIn)
+				_ = h.Driver.Free(dOut)
+			}()
+
+			require.NoError(t, h.MathEng.SoftCap(h.Ctx, dIn, dOut, tc.capVal, tc.n))
+			h.Synchronize(t)
+
+			got := h.DownloadFloats(t, dOut, tc.n)
+			for i, x := range in {
+				want := float64(tc.capVal) * math.Tanh(float64(x)/float64(tc.capVal))
+				assert.InDelta(t, want, got[i], 1e-4, fmt.Sprintf("index %d", i))
+			}
+		})
+	}
+}

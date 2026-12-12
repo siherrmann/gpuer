@@ -1,0 +1,41 @@
+# Ignore build files
+*
+!*/
+!*.*
+!Makefile
+!LICENSE
+# Fuzz corpus seeds are part of the tests and their file names have no extension
+!**/testdata/fuzz/**/*
+
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool
+*.out
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+
+# OS cruft
+.DS_Store
+
+# Model weights / caches — never committed, fetched separately
+.cache/
+
+# macOS AppleDouble sidecars
+._*
+
+# Python caches of the reference extractors
+__pycache__/
+

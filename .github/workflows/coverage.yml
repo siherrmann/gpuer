@@ -1,0 +1,35 @@
+name: Run coverage report
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Build
+        run: go build -v ./...
+      - name: Test
+        # tests/shaders and platform/metal need real Metal hardware (Apple
+        # Silicon) and are gated behind `//go:build metal || darwin` / a
+        # runtime Init() skip — on this Linux runner they simply don't
+        # compile in or self-skip, so coverage here reflects the
+        # Linux-testable subset (backend, core/engine, platform/cpu, mock, and
+        # the mocked-syscall cuda/rocm suites), not the whole tree.
+        run: go test -v -coverprofile coverage.out $(go list ./... | grep -v gpuer/tests/shaders)
+      - name: Update coverage report
+        uses: ncruces/go-coverage-report@v0
+        with:
+          coverage-file: coverage.out
+          report: true
+          chart: true
+          amend: true

@@ -1,0 +1,5 @@
+{
+  "default": ["located in", "part of", "founded by", "works for", "member of", "capital of", "created by", "author of"],
+  "general": ["part of", "has part", "located in", "country", "member of", "employer", "founded by", "developer", "creator", "owner of", "influenced by", "based on", "followed by", "named after", "headquarters location", "subsidiary", "participant in", "position held"],
+  "domain": ["part of", "based on", "used by", "developed by", "depends on", "replaces", "member of", "responsible for", "obligated to", "owner of", "located in", "heir of", "parent of", "spouse of", "applies to", "subject to"]
+}

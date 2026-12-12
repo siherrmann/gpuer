@@ -1,0 +1,31 @@
+In file included from kernels.hip:36:
+..\shaders/act.hip:166:55: warning: macro '__AMDGCN_WAVEFRONT_SIZE' has been marked as deprecated: compile-time-constant access to the wavefront size will be removed in a future release [-Wdeprecated-pragma]
+  166 | #if (defined(__gfx1200__) || defined(__gfx1201__)) && __AMDGCN_WAVEFRONT_SIZE == 32  /* the WMMA builtins are wave32-only; every other arch / wave64 build uses the portable kernels */
+      |                                                       ^
+<built-in>:846:139: note: macro marked 'deprecated' here
+  846 | #pragma clang deprecated(__AMDGCN_WAVEFRONT_SIZE, "compile-time-constant access to the wavefront size will be removed in a future release")
+      |                                                                                                                                           ^
+In file included from kernels.hip:36:
+..\shaders/act.hip:243:55: warning: macro '__AMDGCN_WAVEFRONT_SIZE' has been marked as deprecated: compile-time-constant access to the wavefront size will be removed in a future release [-Wdeprecated-pragma]
+  243 | #if (defined(__gfx1200__) || defined(__gfx1201__)) && __AMDGCN_WAVEFRONT_SIZE == 32  /* the WMMA builtins are wave32-only; every other arch / wave64 build uses the portable kernels */
+      |                                                       ^
+<built-in>:846:139: note: macro marked 'deprecated' here
+  846 | #pragma clang deprecated(__AMDGCN_WAVEFRONT_SIZE, "compile-time-constant access to the wavefront size will be removed in a future release")
+      |                                                                                                                                           ^
+2 warnings generated when compiling for gfx1200.
+In file included from kernels.hip:36:
+..\shaders/act.hip:166:55: warning: macro '__AMDGCN_WAVEFRONT_SIZE' has been marked as deprecated: compile-time-constant access to the wavefront size will be removed in a future release [-Wdeprecated-pragma]
+  166 | #if (defined(__gfx1200__) || defined(__gfx1201__)) && __AMDGCN_WAVEFRONT_SIZE == 32  /* the WMMA builtins are wave32-only; every other arch / wave64 build uses the portable kernels */
+      |                                                       ^
+<built-in>:846:139: note: macro marked 'deprecated' here
+  846 | #pragma clang deprecated(__AMDGCN_WAVEFRONT_SIZE, "compile-time-constant access to the wavefront size will be removed in a future release")
+      |                                                                                                                                           ^
+In file included from kernels.hip:36:
+..\shaders/act.hip:243:55: warning: macro '__AMDGCN_WAVEFRONT_SIZE' has been marked as deprecated: compile-time-constant access to the wavefront size will be removed in a future release [-Wdeprecated-pragma]
+  243 | #if (defined(__gfx1200__) || defined(__gfx1201__)) && __AMDGCN_WAVEFRONT_SIZE == 32  /* the WMMA builtins are wave32-only; every other arch / wave64 build uses the portable kernels */
+      |                                                       ^
+<built-in>:846:139: note: macro marked 'deprecated' here
+  846 | #pragma clang deprecated(__AMDGCN_WAVEFRONT_SIZE, "compile-time-constant access to the wavefront size will be removed in a future release")
+      |                                                                                                                                           ^
+2 warnings generated when compiling for gfx1201.
+-rw-r--r-- 1 Simon 197121 35763472 Oct 31  2026 kernels.hsaco

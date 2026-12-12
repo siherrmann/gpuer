@@ -1,0 +1,190 @@
+.version 7.0
+.target sm_50
+.address_size 64
+
+.visible .entry rmsnorm(
+    .param .u64 out,
+    .param .u64 in,
+    .param .u64 weight,
+    .param .u32 size,
+    .param .f32 epsilon
+) {
+    ret;
+}
+
+.visible .entry gemmarmsnorm(
+    .param .u64 out,
+    .param .u64 in,
+    .param .u64 weight,
+    .param .u32 size,
+    .param .f32 epsilon
+) {
+    ret;
+}
+
+.visible .entry rope(
+    .param .u64 out,
+    .param .u64 in,
+    .param .u64 freqs,
+    .param .u32 batchSize,
+    .param .u32 seqLen,
+    .param .u32 numHeads,
+    .param .u32 headDim
+) {
+    ret;
+}
+
+.visible .entry softmax(
+    .param .u64 in,
+    .param .u64 out,
+    .param .u32 rows,
+    .param .u32 cols,
+    .param .f32 scale
+) {
+    ret;
+}
+
+.visible .entry swiglu(
+    .param .u64 gate,
+    .param .u64 up,
+    .param .u64 out,
+    .param .u32 numElements
+) {
+    ret;
+}
+
+.visible .entry attention(
+    .param .u64 q,
+    .param .u64 k,
+    .param .u64 v,
+    .param .u64 out,
+    .param .u32 batch,
+    .param .u32 seqLen,
+    .param .u32 nHeads,
+    .param .u32 nKVHeads,
+    .param .u32 headDim,
+    .param .f32 scale,
+    .param .f32 capVal,
+    .param .u32 isCausal
+) {
+    ret;
+}
+
+.visible .entry residual_add(
+    .param .u64 accum,
+    .param .u64 residual,
+    .param .u32 size
+) {
+    ret;
+}
+
+.visible .entry write_kv_cache_slot(
+    .param .u64 key,
+    .param .u64 value,
+    .param .u64 pool,
+    .param .u64 blockTable,
+    .param .u32 layerIdx,
+    .param .u32 tokenPos,
+    .param .u32 numHeads,
+    .param .u32 headDim,
+    .param .u32 pageSize,
+    .param .u32 numLayers
+) {
+    ret;
+}
+
+.visible .entry paged_attention(
+    .param .u64 q,
+    .param .u64 pool,
+    .param .u64 blockTable,
+    .param .u64 out,
+    .param .u32 seqLen,
+    .param .u32 numHeads,
+    .param .u32 numKVHeads,
+    .param .u32 headDim,
+    .param .u32 pageSize,
+    .param .u32 layerIdx,
+    .param .u32 numLayers,
+    .param .f32 scale,
+    .param .f32 capVal
+) {
+    ret;
+}
+
+.visible .entry gelu(
+    .param .u64 in,
+    .param .u64 out,
+    .param .u32 size
+) {
+    ret;
+}
+
+.visible .entry quick_gelu(
+    .param .u64 in,
+    .param .u64 out,
+    .param .u32 size
+) {
+    ret;
+}
+
+.visible .entry latent_attention(
+    .param .u64 q,
+    .param .u64 pool,
+    .param .u64 blockTable,
+    .param .u64 out,
+    .param .u32 seqLen,
+    .param .u32 numHeads,
+    .param .u32 headDim,
+    .param .u32 pageSize,
+    .param .u32 latentDim,
+    .param .u32 layerIdx,
+    .param .u32 numLayers,
+    .param .f32 scale,
+    .param .f32 capVal
+) {
+    ret;
+}
+
+.visible .entry dequantize(
+    .param .u64 in,
+    .param .u64 out,
+    .param .u32 numElements
+) {
+    ret;
+}
+
+.visible .entry quantized_matmul(
+    .param .u64 A,
+    .param .u64 B,
+    .param .u64 C,
+    .param .u32 M,
+    .param .u32 N,
+    .param .u32 K
+) {
+    ret;
+}
+
+.visible .entry moe_gating(
+    .param .u64 gate,
+    .param .u64 expertWeights,
+    .param .u64 expertIndices,
+    .param .u32 numTokens,
+    .param .u32 numExperts,
+    .param .u32 topK
+) {
+    ret;
+}
+
+.visible .entry grouped_matmul(
+    .param .u64 A,
+    .param .u64 weights,
+    .param .u64 out,
+    .param .u64 expertIndices,
+    .param .u64 expertWeights,
+    .param .u32 numTokens,
+    .param .u32 hiddenDim,
+    .param .u32 intermediateDim,
+    .param .u32 topK
+) {
+    ret;
+}
