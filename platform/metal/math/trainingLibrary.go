@@ -26,6 +26,7 @@ var trainingSources = []string{
 	"training_transform.metal",
 	"training_loss.metal",
 	"training_optim.metal",
+	"training_field.metal",
 	"training_gemm2.metal",
 	"training_moe.metal",
 	"training_attention.metal",

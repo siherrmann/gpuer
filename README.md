@@ -75,7 +75,7 @@ vendor it is running on.
 
 The internal concerns live under `core/`, one per package: `core/engine` (the
 micro-op VM above) and the model-free primitives the engine and its users need:
-`core/agg` (mergeable summaries), `core/graph` (CSR graphs, communities),
+`core/agg` (mergeable summaries), `core/field` (neural radiance field training), `core/graph` (CSR graphs, communities),
 `core/learn` (adapters, gates), `core/memhead` (memory head), `core/quant`
 (quantised blocks), `core/spec` (speculative draft index and tree),
 `core/stats`, `core/vec` and `core/fp16`. `storage` (`lsm`, `page`, `seglog`)

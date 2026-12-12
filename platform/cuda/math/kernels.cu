@@ -47,3 +47,4 @@
 #include "shaders/training_lora.cu"
 #include "shaders/training_deltanet.cu"
 #include "shaders/training_optim.cu"
+#include "shaders/training_field.cu"

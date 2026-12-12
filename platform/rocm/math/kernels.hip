@@ -35,6 +35,7 @@
 #include "shaders/training_attention_gemm.hip"
 #include "shaders/training_deltanet.hip"
 #include "shaders/training_optim.hip"
+#include "shaders/training_field.hip"
 #include "shaders/packed.hip"
 #include "shaders/tables.hip"
 #include "shaders/act.hip"

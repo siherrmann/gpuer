@@ -39,7 +39,7 @@ facade, the contract, the storage layers, and every internal concern as one pack
   - `engine`: the micro-op VM — `compile/` (micro-ops to an ICB program), `program/` (the program
     builder and its blocks), `graph/` (planned graph execution), `kvcache/` (hot, cold and chunked
     KV storage).
-  - the model-free primitives: `agg` (mergeable aggregates), `graph` (CSR graphs, communities), `learn`
+  - the model-free primitives: `agg` (mergeable aggregates), `field` (neural radiance field training), `graph` (CSR graphs, communities), `learn`
     (adapters, gates), `memhead` (memory head state), `quant` (quantised blocks), `spec`
     (speculative draft index and tree), `stats` (quality gate statistics), `vec`, `fp16`.
 - `depguard/`: the one test that keeps the dependency direction (gpuer never imports a sibling module).

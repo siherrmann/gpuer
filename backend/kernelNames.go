@@ -431,6 +431,12 @@ const (
 	KERNEL_HADAMARD_TRANSFORM KernelName = "hadamard_transform_kernel"
 	// KERNEL_HANN_WINDOW hann window: out[i] = 0.5 - 0.5 cos(2 pi i / denom).
 	KERNEL_HANN_WINDOW KernelName = "hann_window_kernel"
+	// KERNEL_HASHGRID_BWD multiresolution hash encoding backward: dTable[corner row, c] += w * dFeat[i, l*feats + c]
+	// for the 8 corners of every level.
+	KERNEL_HASHGRID_BWD KernelName = "hashgrid_bwd_kernel"
+	// KERNEL_HASHGRID_FWD multiresolution hash encoding forward: feat[i, l*feats + c] = trilinear blend of the 8
+	// corner rows of level l.
+	KERNEL_HASHGRID_FWD KernelName = "hashgrid_fwd_kernel"
 	// KERNEL_HC_MIX mixes the residual streams of a hyper-connection into a block input: out = (1/streams) *
 	// sum_s sigmoid(mixLogit[s]) * normed[s].
 	KERNEL_HC_MIX KernelName = "hc_mix_kernel"
@@ -693,6 +699,9 @@ const (
 	KERNEL_QUANTIZE_Q8_0 KernelName = "quantize_q8_0_kernel"
 	// KERNEL_QUICK_GELU quick-GELU over n floats (eager launch).
 	KERNEL_QUICK_GELU KernelName = "quick_gelu_kernel"
+	// KERNEL_RAY_MARCH marches every ray through the box [lo, lo + size]^3 in steps of size * sqrt(3) / steps and
+	// keeps up to samples steps whose occupancy cell is set.
+	KERNEL_RAY_MARCH KernelName = "ray_march_kernel"
 	// KERNEL_RELU reLU over n floats (eager launch).
 	KERNEL_RELU KernelName = "relu_kernel"
 	// KERNEL_RMSNORM_ADD_F16 residual update resid = (resid + RMSNorm(in) * gamma) * outScale, optionally also
@@ -756,6 +765,9 @@ const (
 	// KERNEL_SEGMENT_MEAN_POOL mean over the tokens of each sequence (fp32 rows); a sequence of length 0 (padding of
 	// a graph-bucketed batch) gives a zero row.
 	KERNEL_SEGMENT_MEAN_POOL KernelName = "segment_mean_pool_kernel"
+	// KERNEL_SH_ENCODE real spherical harmonics of degree 4 (16 coefficients, the instant-ngp constants) of a unit
+	// direction.
+	KERNEL_SH_ENCODE KernelName = "sh_encode_kernel"
 	// KERNEL_SIGMOID sigmoid over n floats (eager launch). The stride must be the real grid width: callers run it in
 	// place and sigmoid is not idempotent.
 	KERNEL_SIGMOID KernelName = "sigmoid_kernel"
@@ -819,6 +831,16 @@ const (
 	KERNEL_VARLEN_ATTENTION_WMMA_F16 KernelName = "varlen_attention_wmma_f16_kernel"
 	// KERNEL_VISION_ROPE2D qwen2-VL vision 2D RoPE (eager launch); see mg_vision_rope2d_op.
 	KERNEL_VISION_ROPE2D KernelName = "vision_rope2d_kernel"
+	// KERNEL_VOLUME_LOSS photometric loss against straight-alpha targets composited on bg: mean squared color error
+	// over 3 * rays plus alphaWeight times the mean squared opacity error; writes the gradients and each ray's share
+	// of the loss.
+	KERNEL_VOLUME_LOSS KernelName = "volume_loss_kernel"
+	// KERNEL_VOLUME_RENDER_BWD backward of volume_render_fwd_kernel through suffix sums: dC/dsigma_i = delta_i
+	// (T_{i+1} c_i - (Ctot - Cpre_i)), dA/dsigma_i = delta_i (T_{i+1} - (Atot - Apre_i)).
+	KERNEL_VOLUME_RENDER_BWD KernelName = "volume_render_bwd_kernel"
+	// KERNEL_VOLUME_RENDER_FWD front-to-back volume rendering: w_i = T_i * (1 - exp(-sigma_i * delta_i)), color =
+	// sum w_i c_i + bg * (1 - sum w_i).
+	KERNEL_VOLUME_RENDER_FWD KernelName = "volume_render_fwd_kernel"
 	// KERNEL_WINDOWED_ATTENTION windowed bidirectional attention over token-major tensors (eager launch); see
 	// mg_windowed_attention.
 	KERNEL_WINDOWED_ATTENTION KernelName = "windowed_attention_kernel"
@@ -1018,6 +1040,8 @@ func KernelNames() []KernelName {
 		KERNEL_HADAMARD_TRAIN_WAVE,
 		KERNEL_HADAMARD_TRANSFORM,
 		KERNEL_HANN_WINDOW,
+		KERNEL_HASHGRID_BWD,
+		KERNEL_HASHGRID_FWD,
 		KERNEL_HC_MIX,
 		KERNEL_HEAD_SLICE_BWD,
 		KERNEL_HEAD_SLICE_FWD,
@@ -1120,6 +1144,7 @@ func KernelNames() []KernelName {
 		KERNEL_QSA_SELECT,
 		KERNEL_QUANTIZE_Q8_0,
 		KERNEL_QUICK_GELU,
+		KERNEL_RAY_MARCH,
 		KERNEL_RELU,
 		KERNEL_RMSNORM_ADD_F16,
 		KERNEL_RMSNORM_ADD,
@@ -1145,6 +1170,7 @@ func KernelNames() []KernelName {
 		KERNEL_SCATTER_ADD_ROWS_SCALED,
 		KERNEL_SCATTER_ROWS,
 		KERNEL_SEGMENT_MEAN_POOL,
+		KERNEL_SH_ENCODE,
 		KERNEL_SIGMOID,
 		KERNEL_SIGMOID_GATED_ADD,
 		KERNEL_SILU,
@@ -1171,6 +1197,9 @@ func KernelNames() []KernelName {
 		KERNEL_VARLEN_ATTENTION_F16,
 		KERNEL_VARLEN_ATTENTION_WMMA_F16,
 		KERNEL_VISION_ROPE2D,
+		KERNEL_VOLUME_LOSS,
+		KERNEL_VOLUME_RENDER_BWD,
+		KERNEL_VOLUME_RENDER_FWD,
 		KERNEL_WINDOWED_ATTENTION,
 		KERNEL_WINDOWED_ATTENTION_WMMA_H128,
 		KERNEL_WINDOWED_ATTENTION_WMMA_H256,
