@@ -3,10 +3,10 @@ module github.com/siherrmann/gpuer
 go 1.26.4
 
 require (
-	github.com/ebitengine/purego v0.10.1
-	github.com/moby/moby/api v1.56.1
+	github.com/ebitengine/purego v0.11.3
+	github.com/moby/moby/api v1.57.1
 	github.com/testcontainers/testcontainers-go v0.45.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
