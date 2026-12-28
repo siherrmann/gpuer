@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/crc32"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/seglog"
 )
 
@@ -145,28 +146,28 @@ func EncodeHeader(h *Header, blockCRC []uint32) []byte {
 	copy(buf[8:40], h.Key[:])
 	copy(buf[40:72], h.Parent[:])
 	copy(buf[72:104], h.FP[:])
-	le.PutUint32(buf[104:], uint32(h.StartPos))
-	le.PutUint32(buf[108:], uint32(h.NTok))
-	le.PutUint32(buf[112:], uint32(int32(h.RingFrom)))
-	le.PutUint32(buf[116:], uint32(h.NumGeom))
-	le.PutUint32(buf[120:], uint32(len(h.Blocks)))
-	le.PutUint32(buf[124:], uint32(len(h.Tokens)))
-	le.PutUint32(buf[128:], uint32(h.HdrLen))
+	le.PutUint32(buf[104:], intconv.To[uint32](h.StartPos))
+	le.PutUint32(buf[108:], intconv.To[uint32](h.NTok))
+	le.PutUint32(buf[112:], uint32(intconv.To[int32](h.RingFrom)))
+	le.PutUint32(buf[116:], intconv.To[uint32](h.NumGeom))
+	le.PutUint32(buf[120:], intconv.To[uint32](len(h.Blocks)))
+	le.PutUint32(buf[124:], intconv.To[uint32](len(h.Tokens)))
+	le.PutUint32(buf[128:], intconv.To[uint32](h.HdrLen))
 	// buf[132:156] reserved
 	o := fixedHeader
 	for i, b := range h.Blocks {
-		le.PutUint32(buf[o:], uint32(b.Layer))
-		le.PutUint32(buf[o+4:], uint32(b.PosLo))
-		le.PutUint32(buf[o+8:], uint32(b.PosHi))
-		le.PutUint32(buf[o+12:], uint32(b.Off))
-		le.PutUint32(buf[o+16:], uint32(b.Len))
-		le.PutUint32(buf[o+20:], uint32(b.Padded))
+		le.PutUint32(buf[o:], intconv.To[uint32](b.Layer))
+		le.PutUint32(buf[o+4:], intconv.To[uint32](b.PosLo))
+		le.PutUint32(buf[o+8:], intconv.To[uint32](b.PosHi))
+		le.PutUint32(buf[o+12:], intconv.To[uint32](b.Off))
+		le.PutUint32(buf[o+16:], intconv.To[uint32](b.Len))
+		le.PutUint32(buf[o+20:], intconv.To[uint32](b.Padded))
 		var c uint32
 		if i < len(blockCRC) {
 			c = blockCRC[i]
 		}
-		le.PutUint16(buf[o+24:], uint16(b.Heads))
-		le.PutUint16(buf[o+26:], uint16(b.HeadDim))
+		le.PutUint16(buf[o+24:], intconv.To[uint16](b.Heads))
+		le.PutUint16(buf[o+26:], intconv.To[uint16](b.HeadDim))
 		le.PutUint32(buf[o+28:], c)
 		o += blockEntry
 	}

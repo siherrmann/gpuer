@@ -1,5 +1,7 @@
 package fixtures
 
+import "github.com/siherrmann/gpuer/core/intconv"
+
 // Q4KBytes returns the byte size of a rows x cols Q4_K weight matrix.
 func Q4KBytes(rows, cols int) int64 {
 	numSB := (cols + 255) / 256
@@ -14,9 +16,9 @@ func FillPseudoRandom(buf []byte) {
 		x ^= x << 13
 		x ^= x >> 17
 		x ^= x << 5
-		buf[i] = byte(x)
+		buf[i] = intconv.Wrap[byte](x)
 		if i+7 < len(buf) {
-			buf[i+7] = byte(x >> 8)
+			buf[i+7] = intconv.Wrap[byte](x >> 8)
 		}
 	}
 }
@@ -35,21 +37,21 @@ func FillPseudoRandomQ4K(buf []byte) {
 	}
 	safeHalf := func(r uint32) uint16 {
 		exp := uint16(12 + (r % 5))
-		mant := uint16(r>>8) & 0x03FF
+		mant := intconv.Wrap[uint16](r>>8) & 0x03FF
 		return (exp << 10) | mant
 	}
 	for off := 0; off+blockSize <= len(buf); off += blockSize {
 		d := safeHalf(next())
 		dmin := safeHalf(next())
-		buf[off+0] = byte(d)
+		buf[off+0] = intconv.Wrap[byte](d)
 		buf[off+1] = byte(d >> 8)
-		buf[off+2] = byte(dmin)
+		buf[off+2] = intconv.Wrap[byte](dmin)
 		buf[off+3] = byte(dmin >> 8)
 		for i := off + 4; i < off+blockSize; i += 64 {
 			r := next()
-			buf[i] = byte(r)
+			buf[i] = intconv.Wrap[byte](r)
 			if i+7 < off+blockSize {
-				buf[i+7] = byte(r >> 8)
+				buf[i+7] = intconv.Wrap[byte](r >> 8)
 			}
 		}
 	}
@@ -72,15 +74,15 @@ func FillWellFormedKBlocks(buf []byte, blockSize int) {
 	}
 
 	safeHalf := func(r uint32) uint16 {
-		return (uint16(12+(r%5)) << 10) | (uint16(r>>8) & 0x03FF)
+		return (uint16(12+(r%5)) << 10) | (intconv.Wrap[uint16](r>>8) & 0x03FF)
 	}
 	putHalf := func(off int, h uint16) {
-		buf[off] = byte(h)
+		buf[off] = intconv.Wrap[byte](h)
 		buf[off+1] = byte(h >> 8)
 	}
 	for off := 0; off+blockSize <= len(buf); off += blockSize {
 		for i := 0; i < blockSize; i++ {
-			buf[off+i] = byte(next())
+			buf[off+i] = intconv.Wrap[byte](next())
 		}
 		switch blockSize {
 		case 18, 34:
@@ -98,7 +100,7 @@ func FillWellFormedKBlocks(buf []byte, blockSize int) {
 func Int32Bytes(v []int32) []byte {
 	b := make([]byte, len(v)*4)
 	for i, x := range v {
-		b[i*4], b[i*4+1], b[i*4+2], b[i*4+3] = byte(x), byte(x>>8), byte(x>>16), byte(x>>24)
+		b[i*4], b[i*4+1], b[i*4+2], b[i*4+3] = intconv.Wrap[byte](x), intconv.Wrap[byte](x>>8), intconv.Wrap[byte](x>>16), intconv.Wrap[byte](x>>24)
 	}
 	return b
 }

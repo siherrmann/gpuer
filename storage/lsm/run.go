@@ -8,6 +8,8 @@ import (
 	"hash/crc32"
 	"io"
 	"sort"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Sorted run file: an immutable sequence of (key, value) entries in strictly ascending key order (bytes.Compare), cut into
@@ -112,7 +114,7 @@ func (w *RunWriter) flush() error {
 		w.err = err
 		return err
 	}
-	w.index = append(w.index, blockRef{first: w.blkFirst, off: w.off, n: uint32(len(w.blk))})
+	w.index = append(w.index, blockRef{first: w.blkFirst, off: w.off, n: intconv.To[uint32](len(w.blk))})
 	w.off += int64(len(w.blk))
 	w.blk = w.blk[:4]
 	w.blkN = 0
@@ -143,11 +145,11 @@ func (w *RunWriter) Finish(head []byte) (RunInfo, error) {
 	foot = append(foot, runMagic...)
 	foot = binary.LittleEndian.AppendUint32(foot, runVersion)
 	foot = binary.LittleEndian.AppendUint64(foot, uint64(w.count))
-	foot = binary.LittleEndian.AppendUint32(foot, uint32(len(w.index)))
+	foot = binary.LittleEndian.AppendUint32(foot, intconv.To[uint32](len(w.index)))
 	foot = binary.LittleEndian.AppendUint64(foot, uint64(indexOff))
-	foot = binary.LittleEndian.AppendUint32(foot, uint32(len(ix)))
+	foot = binary.LittleEndian.AppendUint32(foot, intconv.To[uint32](len(ix)))
 	foot = binary.LittleEndian.AppendUint64(foot, uint64(headOff))
-	foot = binary.LittleEndian.AppendUint32(foot, uint32(len(hd)))
+	foot = binary.LittleEndian.AppendUint32(foot, intconv.To[uint32](len(hd)))
 	for len(foot) < footerSize-4 {
 		foot = append(foot, 0)
 	}
@@ -197,7 +199,7 @@ func OpenRun(f File) (*RunReader, error) {
 	indexLen := int64(binary.LittleEndian.Uint32(foot[32:]))
 	headOff := int64(binary.LittleEndian.Uint64(foot[36:]))
 	headLen := int64(binary.LittleEndian.Uint32(foot[44:]))
-	if indexOff < 0 || indexLen < 4 || headLen < 4 || indexOff+indexLen > size || headOff+headLen > size {
+	if indexOff < 0 || headOff < 0 || indexLen < 4 || headLen < 4 || indexOff > size-indexLen || headOff > size-headLen {
 		return nil, fmt.Errorf("%w: run footer offsets", ErrCorrupt)
 	}
 	ix, err := readChecked(f, indexOff, indexLen)
@@ -206,11 +208,11 @@ func OpenRun(f File) (*RunReader, error) {
 	}
 	for len(ix) > 0 {
 		kl, n := binary.Uvarint(ix)
-		if n <= 0 || uint64(len(ix)-n) < kl+12 {
+		if n <= 0 || len(ix)-n < 12 || kl > intconv.To[uint64](len(ix)-n-12) {
 			return nil, fmt.Errorf("%w: run index", ErrCorrupt)
 		}
-		b := blockRef{first: append([]byte(nil), ix[n:n+int(kl)]...)}
-		p := n + int(kl)
+		b := blockRef{first: append([]byte(nil), ix[n:n+intconv.To[int](kl)]...)}
+		p := n + intconv.To[int](kl)
 		b.off = int64(binary.LittleEndian.Uint64(ix[p:]))
 		b.n = binary.LittleEndian.Uint32(ix[p+8:])
 		r.index = append(r.index, b)
@@ -278,7 +280,7 @@ func decodeBlock(blk []byte, fn func(k, v []byte) bool) error {
 		// time: kl+vl is unsigned and a damaged block can name two lengths
 		// whose sum wraps (2^63 and 2^63 sum to 0), which passed a check on
 		// the sum and then sliced past the block.
-		rest := uint64(len(p) - a - b)
+		rest := intconv.To[uint64](len(p) - a - b)
 		if kl > rest || vl > rest-kl {
 			return ErrCorrupt
 		}

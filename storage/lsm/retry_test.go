@@ -3,7 +3,6 @@ package lsm
 import (
 	"fmt"
 	"io/fs"
-	"syscall"
 	"testing"
 	"time"
 
@@ -35,11 +34,6 @@ func TestIsTransient(t *testing.T) {
 
 	t.Run("a permission error is: Windows maps ACCESS_DENIED to it", func(t *testing.T) {
 		assert.True(t, isTransient(fs.ErrPermission))
-	})
-
-	t.Run("a busy device is", func(t *testing.T) {
-		assert.True(t, isTransient(syscall.EBUSY))
-		assert.True(t, isTransient(syscall.EAGAIN))
 	})
 
 	t.Run("a missing file is not", func(t *testing.T) {

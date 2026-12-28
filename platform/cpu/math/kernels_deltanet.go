@@ -5,6 +5,7 @@ import (
 	stdmath "math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Gated DeltaNet (Qwen3.5 "qwen35" hybrid) kernels, ported from
@@ -318,7 +319,7 @@ func kGatedDeltaRule(a *kargs) error {
 	rps, nV, nK, d := a.n(9), a.n(10), a.n(11), a.n(12)
 	eps := a.fl(13)
 	batchB := a.n(14)
-	sigmoidGate := backend.DeltaNetGate(a.n(15)) == backend.DELTANET_GATE_SIGMOID
+	sigmoidGate := intconv.To[backend.DeltaNetGate](a.n(15)) == backend.DELTANET_GATE_SIGMOID
 	dtBias, ssmA := a.f32(16), a.f32(17)
 	var seqPos []int32
 	if a.has(gatedDeltaSeqPosArg) {

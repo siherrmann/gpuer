@@ -1,6 +1,10 @@
 package backend
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // ActKind selects the activation fused into the epilogue of GemmBiasAct.
 type ActKind int32
@@ -36,7 +40,7 @@ func NewPackedLayout(drv GPUDriver, seqLens []int) (*PackedLayout, error) {
 		}
 		for q := 0; q < n; q++ {
 			start = append(start, int32(off))
-			length = append(length, int32(n))
+			length = append(length, intconv.To[int32](n))
 		}
 		for q := 0; q < n; q += PackedTileQueries {
 			tiles = append(tiles, int32(off+q))

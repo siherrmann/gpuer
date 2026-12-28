@@ -18,6 +18,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Weights is an immutable, versioned channel weight vector. The Version is a
@@ -160,12 +162,12 @@ func (c *Combiner) Fit(batch []Sample, lr float64) float64 {
 // combiner continues exactly where this one stopped: version u64 | n u32 | L2 f64 | B f64 | gb2 f64 | n x (name len u16, name, W, Prior, g2 f64 bits).
 func (c *Combiner) Marshal() []byte {
 	b := binary.LittleEndian.AppendUint64(nil, c.Version)
-	b = binary.LittleEndian.AppendUint32(b, uint32(len(c.W)))
+	b = binary.LittleEndian.AppendUint32(b, intconv.To[uint32](len(c.W)))
 	for _, f := range []float64{c.L2, c.B, c.gb2} {
 		b = binary.LittleEndian.AppendUint64(b, math.Float64bits(f))
 	}
 	for k := range c.W {
-		b = binary.LittleEndian.AppendUint16(b, uint16(len(c.Names[k])))
+		b = binary.LittleEndian.AppendUint16(b, intconv.To[uint16](len(c.Names[k])))
 		b = append(b, c.Names[k]...)
 		for _, f := range []float64{c.W[k], c.Prior[k], c.g2[k]} {
 			b = binary.LittleEndian.AppendUint64(b, math.Float64bits(f))

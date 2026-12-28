@@ -1,5 +1,7 @@
 package draftindex
 
+import "github.com/siherrmann/gpuer/core/intconv"
+
 // SA-IS (Nong, Zhang & Chan): linear-time suffix array construction.
 
 // BuildSuffixArray returns the suffix array of text (length n, n entries): the
@@ -16,7 +18,7 @@ func BuildSuffixArray(text []uint32) []uint32 {
 	saisRec(s, sa, k)
 	out := make([]uint32, n)
 	for i := 1; i <= n; i++ { // sa[0] is the sentinel suffix
-		out[i-1] = uint32(sa[i])
+		out[i-1] = intconv.Wrap[uint32](sa[i])
 	}
 	return out
 }
@@ -78,7 +80,7 @@ func rankAlphabet(text []uint32) ([]int32, int) {
 	}
 	for i, t := range text {
 		if t == Sep {
-			s[i] = int32(len(keys) + 1)
+			s[i] = intconv.To[int32](len(keys) + 1)
 		} else {
 			s[i] = rk[t]
 		}

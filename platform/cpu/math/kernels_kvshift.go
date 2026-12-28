@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/platform/cpu"
 )
 
@@ -85,7 +86,7 @@ func kvShiftK(plane []byte, slot0, n, heads, stride, hd, rot, neox int, theta fl
 					blk := p[b*36:]
 					scale := math.Float32frombits(leb.LittleEndian.Uint32(blk))
 					for l := 0; l < 32; l++ {
-						v[b*32+l] = float32(int8(blk[4+l])) * scale
+						v[b*32+l] = float32(intconv.Wrap[int8](blk[4+l])) * scale
 					}
 				}
 			}
@@ -117,7 +118,7 @@ func kvShiftK(plane []byte, slot0, n, heads, stride, hd, rot, neox int, theta fl
 				blk := p[b*36:]
 				for l := 0; l < 32; l++ {
 					q := int(math.Round(float64(v[b*32+l] * inv)))
-					blk[4+l] = byte(int8(max(-127, min(127, q))))
+					blk[4+l] = intconv.Wrap[byte](int8(max(-127, min(127, q))))
 				}
 				leb.LittleEndian.PutUint32(blk, math.Float32bits(scale))
 			}

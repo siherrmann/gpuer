@@ -7,6 +7,8 @@ import (
 	"hash/crc32"
 	"os"
 	"time"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Writer builds a paged record file by APPENDING: records are added one after the other, a page is cut when the next record
@@ -108,7 +110,7 @@ func NewWriter(path string, o WriterOptions) (*Writer, error) {
 			return nil, err
 		}
 	}
-	pf, err := os.Create(path + ".pages")
+	pf, err := os.Create(path + ".pages") // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +182,7 @@ func (w *Writer) Add(node int32, rec []byte, head []byte) (int, error) {
 		}
 		w.seg[s] = m
 	}
-	m[k] = int32(w.pages)
+	m[k] = intconv.To[int32](w.pages)
 	if node > w.maxNode {
 		w.maxNode = node
 	}
@@ -210,13 +212,13 @@ func (w *Writer) Cut() error {
 	for i := range buf {
 		buf[i] = 0
 	}
-	binary.LittleEndian.PutUint16(buf, uint16(len(w.cur)))
+	binary.LittleEndian.PutUint16(buf, intconv.To[uint16](len(w.cur)))
 	off := 2 + len(w.cur)*12
 	for k, r := range w.cur {
 		e := 2 + k*12
 		binary.LittleEndian.PutUint32(buf[e:], uint32(r.node))
-		binary.LittleEndian.PutUint32(buf[e+4:], uint32(off))
-		binary.LittleEndian.PutUint32(buf[e+8:], uint32(len(r.rec)))
+		binary.LittleEndian.PutUint32(buf[e+4:], intconv.To[uint32](off))
+		binary.LittleEndian.PutUint32(buf[e+8:], intconv.To[uint32](len(r.rec)))
 		copy(buf[off:], r.rec)
 		off += len(r.rec)
 	}
@@ -242,10 +244,10 @@ func (w *Writer) Sync() error { return w.pf.Sync() }
 func (w *Writer) Abort() {
 	if !w.closed {
 		w.closed = true
-		w.pf.Close()
+		_ = w.pf.Close()
 	}
 	for _, ext := range []string{".pages", ".head", ".map", ".top", ".top.tmp"} {
-		os.Remove(w.path + ext)
+		_ = os.Remove(w.path + ext)
 	}
 }
 
@@ -268,8 +270,8 @@ func (w *Writer) Close() error {
 	if w.o.HeadBytes > 0 {
 		b := make([]byte, 0, 16+len(w.heads)+4)
 		b = append(b, headMagic...)
-		b = binary.LittleEndian.AppendUint32(b, uint32(w.o.HeadBytes))
-		b = binary.LittleEndian.AppendUint64(b, uint64(w.pages))
+		b = binary.LittleEndian.AppendUint32(b, intconv.To[uint32](w.o.HeadBytes))
+		b = binary.LittleEndian.AppendUint64(b, intconv.To[uint64](w.pages))
 		b = append(b, w.heads...)
 		b = binary.LittleEndian.AppendUint32(b, crc32.Checksum(b, sumTable))
 		if err := writeSynced(w.path+".head", b); err != nil {
@@ -296,25 +298,25 @@ func (w *Writer) Close() error {
 			binary.LittleEndian.PutUint32(sb[k*4:], uint32(x))
 		}
 		if _, err := mf.Write(sb); err != nil {
-			mf.Close()
+			_ = mf.Close()
 			return err
 		}
 	}
 	if err := mf.Sync(); err != nil {
-		mf.Close()
+		_ = mf.Close()
 		return err
 	}
 	if err := mf.Close(); err != nil {
 		return err
 	}
 	top := make([]byte, 24, topLenExt)
-	binary.LittleEndian.PutUint32(top, uint32(w.o.PageBytes))
-	binary.LittleEndian.PutUint32(top[4:], uint32(w.o.SegNodes))
-	binary.LittleEndian.PutUint64(top[8:], uint64(w.maxNode+1)) // File.Nodes = id range, as WriteFile (len(l.Page))
-	binary.LittleEndian.PutUint64(top[16:], uint64(w.pages))
+	binary.LittleEndian.PutUint32(top, intconv.To[uint32](w.o.PageBytes))
+	binary.LittleEndian.PutUint32(top[4:], intconv.To[uint32](w.o.SegNodes))
+	binary.LittleEndian.PutUint64(top[8:], intconv.To[uint64](w.maxNode+1)) // File.Nodes = id range, as WriteFile (len(l.Page))
+	binary.LittleEndian.PutUint64(top[16:], intconv.To[uint64](w.pages))
 	top = append(top, extMagic...)
 	top = binary.LittleEndian.AppendUint32(top, extVer)
-	top = binary.LittleEndian.AppendUint32(top, uint32(w.o.HeadBytes))
+	top = binary.LittleEndian.AppendUint32(top, intconv.To[uint32](w.o.HeadBytes))
 	top = binary.LittleEndian.AppendUint32(top, 1) // flags: bit 0 = page checksums
 	top = binary.LittleEndian.AppendUint32(top, crc32.Checksum(top, sumTable))
 	if err := writeSynced(w.path+".top.tmp", top); err != nil {
@@ -324,16 +326,16 @@ func (w *Writer) Close() error {
 }
 
 func writeSynced(path string, b []byte) error {
-	f, err := os.Create(path)
+	f, err := os.Create(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return err
 	}
 	if _, err := f.Write(b); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	return f.Close()

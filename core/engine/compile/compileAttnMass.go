@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileAttnMass lowers program.OP_ATTN_BLOCK_MASS (the attention measurement tap, backend/attnmass.go) to attn_block_mass[_<fmt>]_kernel: one 32-lane block per
@@ -19,7 +20,7 @@ func compileAttnMass(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 	case bufs.State == nil:
 		return nil, 0, fmt.Errorf("CompileProgram: OP_ATTN_BLOCK_MASS at index %d needs bufs.State", i)
 	}
-	nHeads, nKVHeads, headDim := uint32(op.DimN), uint32(op.DimM), uint32(op.DimK)
+	nHeads, nKVHeads, headDim := intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimK)
 	if nHeads == 0 || nHeads > backend.AttnMassMaxHeads || nKVHeads == 0 || headDim == 0 || headDim%4 != 0 || headDim > backend.AttnMassMaxHeadDim || nHeads%nKVHeads != 0 {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_ATTN_BLOCK_MASS at index %d has unsupported geometry (heads %d, kv heads %d, head dim %d)", i, nHeads, nKVHeads, headDim)
 	}
@@ -27,7 +28,7 @@ func compileAttnMass(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 	if batchN < 1 {
 		batchN = 1
 	}
-	qElems := int32(batchN * nHeads * headDim)
+	qElems := intconv.Wrap[int32](batchN * nHeads * headDim)
 	kernel := backend.KERNEL_ATTN_BLOCK_MASS
 	kBuf := kvF(bufs, op.AuxOffset, 0)
 	if bufs.KVQuant != nil {

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"sort"
 	"sync"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // The generic recorder: MathEngine calls are recorded once into a Program (an op list over buffer SLOTS), the slots are
@@ -89,7 +91,7 @@ func NewRec(eng MathEngine, ctx DriverContext) *Rec {
 func (r *Rec) newSlot(si slotInfo) Slot {
 	si.first, si.last = -1, -1
 	r.slots = append(r.slots, si)
-	return Slot(len(r.slots))
+	return intconv.To[Slot](len(r.slots))
 }
 
 // Ext registers caller-owned device memory (weights, caches, host-filled input buffers that outlive the program).

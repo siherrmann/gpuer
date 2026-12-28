@@ -1,6 +1,10 @@
 package program
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // Ops of Qwen4's QSA indexer (model_type qwen4_moe). Each full-attention layer has an index layer next to it in the
 // KV pool: one head of IndexHeadDim floats per position. Its K plane holds the raw index key of every position (an
@@ -62,9 +66,9 @@ func (b *ProgramBuilder) QSAGroupKey(rawKeyOffset, groupKeyOffset, gainOffset ui
 		InAOffset:    rawKeyOffset,
 		InBOffset:    gainOffset,
 		OutOffset:    groupKeyOffset,
-		DimM:         int32(max(rows, 1)),
-		DimN:         int32(groupSize),
-		DimK:         int32(headDim),
+		DimM:         intconv.To[int32](max(rows, 1)),
+		DimN:         intconv.To[int32](groupSize),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: eps,
 		ScalarParam2: theta,
 		Flags:        normType,
@@ -85,12 +89,12 @@ func (b *ProgramBuilder) QSAScore(qOffset, groupKeyOffset, scoresOffset uint64, 
 		InAOffset:    qOffset,
 		AuxOffset:    groupKeyOffset,
 		OutOffset:    scoresOffset,
-		DimM:         int32(max(rows, 1)),
-		DimN:         int32(max(heads, 1)),
-		DimK:         int32(headDim),
+		DimM:         intconv.To[int32](max(rows, 1)),
+		DimN:         intconv.To[int32](max(heads, 1)),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: scale,
 	}
-	op.Pad[1], op.Pad[2] = uint32(groupSize), uint32(groupStride)
+	op.Pad[1], op.Pad[2] = intconv.To[uint32](groupSize), intconv.To[uint32](groupStride)
 	b.bytecode = append(b.bytecode, op)
 	return b
 }
@@ -105,9 +109,9 @@ func (b *ProgramBuilder) QSASelect(scoresOffset, selOffset uint64, rows, groupSi
 		OpCode:    uint32(OP_QSA_SELECT),
 		InAOffset: scoresOffset,
 		OutOffset: selOffset,
-		DimM:      int32(max(rows, 1)),
+		DimM:      intconv.To[int32](max(rows, 1)),
 	}
-	op.Pad[1], op.Pad[2], op.Pad[3] = uint32(groupSize), uint32(groupStride), uint32(budget)
+	op.Pad[1], op.Pad[2], op.Pad[3] = intconv.To[uint32](groupSize), intconv.To[uint32](groupStride), intconv.To[uint32](budget)
 	b.bytecode = append(b.bytecode, op)
 	return b
 }

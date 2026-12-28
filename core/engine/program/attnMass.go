@@ -1,5 +1,7 @@
 package program
 
+import "github.com/siherrmann/gpuer/core/intconv"
+
 // OP_ATTN_BLOCK_MASS: the attention measurement tap (baseline/Attn-report.md). Emitted right after the attention of a layer when the graph builder asks for
 // it (modelrunner/graph/blocks AttnMassBuild); it reads the layer's queries (post norm / RoPE, the same buffer the attention just consumed) and K cache and adds
 // the per-segment probability mass of the question rows to PlannedBuffers.AttnMass (layout and semantics: backend/attnmass.go). It changes nothing else.
@@ -21,16 +23,16 @@ func (b *ProgramBuilder) AttnBlockMass(qOffset, kCacheOffset uint64, batch, nHea
 		OpCode:       uint32(OP_ATTN_BLOCK_MASS),
 		InAOffset:    qOffset,
 		AuxOffset:    kCacheOffset,
-		DimN:         int32(nHeads),
-		DimM:         int32(nKVHeads),
-		DimK:         int32(headDim),
+		DimN:         intconv.To[int32](nHeads),
+		DimM:         intconv.To[int32](nKVHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: scale,
 		ScalarParam2: softcap,
-		Flags:        uint32(windowSize),
+		Flags:        intconv.To[uint32](windowSize),
 	}
 	op.Pad[0] = uint32(batch)
-	op.Pad[1] = uint32(ringSlots)
-	op.Pad[2] = uint32(slot)
+	op.Pad[1] = intconv.To[uint32](ringSlots)
+	op.Pad[2] = intconv.To[uint32](slot)
 	b.bytecode = append(b.bytecode, op)
 	return b
 }
@@ -42,7 +44,7 @@ func (b *ProgramBuilder) AttnBlockMassSink(qOffset, kCacheOffset uint64, batch, 
 	b.AttnBlockMass(qOffset, kCacheOffset, batch, nHeads, nKVHeads, headDim, scale, softcap, windowSize, ringSlots, slot)
 	op := &b.bytecode[len(b.bytecode)-1]
 	op.Pad[3] = 1
-	op.Pad[4] = uint32(sinkWeightOffset)
+	op.Pad[4] = intconv.Wrap[uint32](sinkWeightOffset)
 	op.Pad[5] = uint32(sinkWeightOffset >> 32)
 	return b
 }

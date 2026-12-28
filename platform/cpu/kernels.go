@@ -1,11 +1,13 @@
 package cpu
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math"
 	"sync"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // The GPU platforms run named kernels (backend.KERNEL_RMSNORM, ...) that the
@@ -83,15 +85,15 @@ func (kc *KernelCall) scalarWord(i int) (uint32, error) {
 		if len(b) < 4 {
 			return 0, fmt.Errorf("kernel %s: scalar argument %d is a %d-byte buffer", kc.Name, i, len(b))
 		}
-		return *(*uint32)(unsafe.Pointer(&b[0])), nil
+		return binary.LittleEndian.Uint32(b), nil
 	case uint32:
 		return v, nil
 	case int32:
-		return uint32(v), nil
+		return intconv.Wrap[uint32](v), nil
 	case int:
-		return uint32(int32(v)), nil
+		return intconv.Wrap[uint32](v), nil
 	case float32:
-		return *(*uint32)(unsafe.Pointer(&v)), nil
+		return math.Float32bits(v), nil
 	case bool:
 		if v {
 			return 1, nil
@@ -104,7 +106,7 @@ func (kc *KernelCall) scalarWord(i int) (uint32, error) {
 // I32 returns the i'th argument as a signed 32-bit scalar.
 func (kc *KernelCall) I32(i int) (int32, error) {
 	w, err := kc.scalarWord(i)
-	return int32(w), err
+	return intconv.Wrap[int32](w), err
 }
 
 // U32 returns the i'th argument as an unsigned 32-bit scalar.
@@ -113,7 +115,7 @@ func (kc *KernelCall) U32(i int) (uint32, error) { return kc.scalarWord(i) }
 // F32 returns the i'th argument as a 32-bit float scalar.
 func (kc *KernelCall) F32(i int) (float32, error) {
 	w, err := kc.scalarWord(i)
-	return *(*float32)(unsafe.Pointer(&w)), err
+	return math.Float32frombits(w), err
 }
 
 // Function is a resolved kernel. fn is nil for the placeholder functions the
@@ -163,8 +165,8 @@ func (d *Driver) LaunchKernel(fn backend.Function, gridX, gridY, gridZ int, bloc
 	}
 	return f.fn(&KernelCall{
 		Name:  f.name,
-		Grid:  [3]uint32{uint32(gridX), uint32(gridY), uint32(gridZ)},
-		Block: [3]uint32{uint32(blockX), uint32(blockY), uint32(blockZ)},
+		Grid:  [3]uint32{intconv.To[uint32](gridX), intconv.To[uint32](gridY), intconv.To[uint32](gridZ)},
+		Block: [3]uint32{intconv.To[uint32](blockX), intconv.To[uint32](blockY), intconv.To[uint32](blockZ)},
 		Args:  args,
 	})
 }

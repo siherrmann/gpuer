@@ -3,8 +3,8 @@ package math
 import (
 	"fmt"
 	"runtime/debug"
-	"unsafe"
 
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/platform/cpu"
 )
 
@@ -66,7 +66,7 @@ func (a *kargs) f32(i int) []float32 {
 	if len(b) < 4 {
 		return nil
 	}
-	return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), len(b)/4)
+	return membytes.As[float32](b)
 }
 
 // i32 reinterprets argument i's buffer as a []int32.
@@ -75,7 +75,7 @@ func (a *kargs) i32(i int) []int32 {
 	if len(b) < 4 {
 		return nil
 	}
-	return unsafe.Slice((*int32)(unsafe.Pointer(&b[0])), len(b)/4)
+	return membytes.As[int32](b)
 }
 
 // u32 reinterprets argument i's buffer as a []uint32.
@@ -84,7 +84,7 @@ func (a *kargs) u32(i int) []uint32 {
 	if len(b) < 4 {
 		return nil
 	}
-	return unsafe.Slice((*uint32)(unsafe.Pointer(&b[0])), len(b)/4)
+	return membytes.As[uint32](b)
 }
 
 // n reads argument i as a scalar int32 constant, returned as an int.

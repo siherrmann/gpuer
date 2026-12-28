@@ -4,9 +4,10 @@ import (
 	"fmt"
 	stdmath "math"
 	"sort"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/platform/cpu"
 )
 
@@ -23,7 +24,7 @@ func (e *MathEngine) ConvertF32ToF16(ctx backend.DriverContext, in, out backend.
 	if !ok || len(src) < n || int(op.Size()) < 2*n {
 		return fmt.Errorf("ConvertF32ToF16: bad buffers for %d elements", n)
 	}
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(&op.Bytes()[0])), n)
+	dst := membytes.As[uint16](op.Bytes())[:n]
 	parallelFor(n, 1<<14, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
 			dst[i] = float32ToFP16(src[i])
@@ -60,14 +61,14 @@ func float32ToFP16(f float32) uint16 {
 		if rem > half || (rem == half && r&1 == 1) {
 			r++
 		}
-		return sign | uint16(r)
+		return sign | intconv.Wrap[uint16](r)
 	}
 	r := uint32(e)<<10 | mant>>13
 	rem := mant & 0x1FFF
 	if rem > 0x1000 || (rem == 0x1000 && r&1 == 1) {
 		r++ // may carry into the exponent, which is the correct rounding up
 	}
-	return sign | uint16(r)
+	return sign | intconv.Wrap[uint16](r)
 }
 
 func (e *MathEngine) GemmBiasAct(ctx backend.DriverContext, a, w, bias, c backend.DevicePtr, m, k, n int, act backend.ActKind, wType backend.QuantType) error {
@@ -84,7 +85,7 @@ func (e *MathEngine) GemmBiasAct(ctx backend.DriverContext, a, w, bias, c backen
 		if !ok || int(wp.Size()) < 2*n*k {
 			return fmt.Errorf("GemmBiasAct: fp16 weight buffer too small for %dx%d", n, k)
 		}
-		h := unsafe.Slice((*uint16)(unsafe.Pointer(&wp.Bytes()[0])), n*k)
+		h := membytes.As[uint16](wp.Bytes())[:n*k]
 		ws = make([]float32, n*k)
 		parallelFor(n*k, 1<<14, func(lo, hi int) {
 			for i := lo; i < hi; i++ {
@@ -356,7 +357,7 @@ func (e *MathEngine) SpanNMS(ctx backend.DriverContext, probs, wordStart, wordLe
 				}
 				if !overlaps {
 					kept = append(kept, c)
-					sel[2*(w0+c.start)], sel[2*(w0+c.start)+1], sc[w0+c.start] = int32(c.label), int32(c.end-c.start), c.score
+					sel[2*(w0+c.start)], sel[2*(w0+c.start)+1], sc[w0+c.start] = intconv.To[int32](c.label), intconv.To[int32](c.end-c.start), c.score
 				}
 			}
 		}

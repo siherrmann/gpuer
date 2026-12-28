@@ -77,7 +77,7 @@ type Store struct {
 
 // Open opens (creating if needed) the store in dir.
 func Open(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	return &Store{dir: dir, now: time.Now}, nil
@@ -95,7 +95,7 @@ func (s *Store) appendJSONL(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, name), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(filepath.Join(s.dir, name), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- a file of the store or one the caller names
 	if err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func newID(t time.Time) string {
 }
 
 func fileSHA(path string) (string, int64, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- a file of the store or one the caller names
 	if err != nil {
 		return "", 0, err
 	}
@@ -223,21 +223,21 @@ func (s *Store) Commit(src string, c Checkpoint) (Checkpoint, error) {
 }
 
 func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+	in, err := os.Open(src) // #nosec G304 -- a file of the store or one the caller names
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	out, err := os.Create(dst) // #nosec G304 -- a file of the store or one the caller names
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
+		_ = out.Close()
 		return err
 	}
 	if err := out.Sync(); err != nil {
-		out.Close()
+		_ = out.Close()
 		return err
 	}
 	return out.Close()
@@ -357,7 +357,7 @@ func (s *Store) Activate(id, reason string) error {
 		return fmt.Errorf("adapters: no checkpoint %q", id)
 	}
 	tmp := filepath.Join(s.dir, "ACTIVE.tmp")
-	if err := os.WriteFile(tmp, []byte(id+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(id+"\n"), 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, filepath.Join(s.dir, "ACTIVE")); err != nil {

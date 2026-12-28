@@ -5,6 +5,7 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/platform/cpu"
 )
 
@@ -17,8 +18,8 @@ func overlapF32(x, y []float32) bool {
 	if len(x) == 0 || len(y) == 0 {
 		return false
 	}
-	xs := uintptr(unsafe.Pointer(&x[0]))
-	ys := uintptr(unsafe.Pointer(&y[0]))
+	xs := uintptr(unsafe.Pointer(&x[0])) // #nosec G103 -- only the address is read, for the alignment or overlap check
+	ys := uintptr(unsafe.Pointer(&y[0])) // #nosec G103 -- only the address is read, for the alignment or overlap check
 	return xs < ys+uintptr(len(y))*4 && ys < xs+uintptr(len(x))*4
 }
 
@@ -42,7 +43,7 @@ func int4Arg(a *kargs, i int) [4]int32 {
 			a.fail(fmt.Errorf("kernel %s: int4 argument %d is a %d-byte buffer", a.kc.Name, i, len(b)))
 			return out
 		}
-		return *(*[4]int32)(unsafe.Pointer(&b[0]))
+		return [4]int32(membytes.As[int32](b))
 	}
 	a.fail(fmt.Errorf("kernel %s: argument %d is %T, want an int4", a.kc.Name, i, a.kc.Args[i]))
 	return out
@@ -103,7 +104,7 @@ func init() {
 			if d == 0 {
 				ext[d] = total / int(outS[0])
 			} else {
-				ext[d] = int(outS[d-1] / outS[d])
+				ext[d] = int(outS[d-1] / outS[d]) // #nosec G602 -- d > 0 in this branch
 			}
 		}
 		var step [4]int

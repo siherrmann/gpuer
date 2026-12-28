@@ -1,6 +1,10 @@
 package program
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // Ops of the Inkling 2 family (thinkingmachines/Inkling-2-*, GGUF architectures "inkling2" and "inkling2_loop").
 // The attention of these models carries no RoPE: a per-query relative-position bias (a d_rel-wide projection of the
@@ -67,7 +71,7 @@ func (b *ProgramBuilder) setErr(err error) {
 	}
 }
 
-func lo32(v uint64) uint32 { return uint32(v) }
+func lo32(v uint64) uint32 { return intconv.Wrap[uint32](v) }
 func hi32(v uint64) uint32 { return uint32(v >> 32) }
 
 // Join64 recombines a lo/hi pair of Pad words into one 64-bit offset.
@@ -81,7 +85,7 @@ func (b *ProgramBuilder) InklingDepthMix(bankOffset, curOffset, queryWeightOffse
 	}
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_INKLING_DEPTH_MIX), InAOffset: bankOffset, AuxOffset: curOffset, InBOffset: queryWeightOffset, OutOffset: outOffset,
-		DimM: int32(rows), DimN: int32(hidden), DimK: int32(nBank), Flags: uint32(nQuery), ScalarParam1: eps,
+		DimM: intconv.To[int32](rows), DimN: intconv.To[int32](hidden), DimK: int32(nBank), Flags: uint32(nQuery), ScalarParam1: eps,
 		Pad: [8]uint32{lo32(bankStride), hi32(bankStride), lo32(outStride), hi32(outStride)},
 	})
 	return b
@@ -94,7 +98,7 @@ func (b *ProgramBuilder) InklingRowClip(inOffset, outOffset, scaleOffset uint64,
 	}
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_INKLING_ROW_CLIP), InAOffset: inOffset, OutOffset: outOffset, InBOffset: scaleOffset,
-		DimM: int32(rows), DimN: int32(width), DimK: int32(heads), Flags: flags,
+		DimM: intconv.To[int32](rows), DimN: intconv.To[int32](width), DimK: int32(heads), Flags: flags,
 		ScalarParam1: thresholdOrEps, ScalarParam2: alpha, ScalarParam3: floor,
 	})
 	return b
@@ -134,8 +138,8 @@ func (b *ProgramBuilder) inklingShortConv(xOffset, weightOffset, historyOffset, 
 	}
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_INKLING_SHORT_CONV), InAOffset: xOffset, InBOffset: weightOffset, AuxOffset: historyOffset, OutOffset: outOffset,
-		IndexOffset: tapsOffset, DimM: int32(rows), DimN: int32(channels), DimK: int32(kernel), Flags: flags,
-		ScalarParam1: float32(rowsPerSeq), ScalarParam2: scale, Pad: [8]uint32{uint32(dynHeads)},
+		IndexOffset: tapsOffset, DimM: intconv.To[int32](rows), DimN: intconv.To[int32](channels), DimK: int32(kernel), Flags: flags,
+		ScalarParam1: float32(rowsPerSeq), ScalarParam2: scale, Pad: [8]uint32{intconv.To[uint32](dynHeads)},
 	})
 	return b
 }
@@ -144,7 +148,7 @@ func (b *ProgramBuilder) inklingShortConv(xOffset, weightOffset, historyOffset, 
 func (b *ProgramBuilder) InklingLoopPrep(xOffset, msgOffset, outOffset uint64, rows, hidden int, eps float32) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_INKLING_LOOP_PREP), InAOffset: xOffset, AuxOffset: msgOffset, OutOffset: outOffset,
-		DimM: int32(rows), DimN: int32(hidden), ScalarParam1: eps,
+		DimM: intconv.To[int32](rows), DimN: intconv.To[int32](hidden), ScalarParam1: eps,
 	})
 	return b
 }
@@ -153,7 +157,7 @@ func (b *ProgramBuilder) InklingLoopPrep(xOffset, msgOffset, outOffset uint64, r
 func (b *ProgramBuilder) InklingLoopMix(xOffset, msgOffset, gainOffset, forgetOffset, outOffset uint64, n int) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_INKLING_LOOP_MIX), InAOffset: xOffset, AuxOffset: msgOffset, InBOffset: gainOffset, IndexOffset: forgetOffset,
-		OutOffset: outOffset, DimM: int32(n),
+		OutOffset: outOffset, DimM: intconv.To[int32](n),
 	})
 	return b
 }

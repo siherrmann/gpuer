@@ -17,9 +17,10 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 const (
@@ -118,7 +119,7 @@ func (e *MathEngineBase) GetZeroBias(channels int) backend.DevicePtr {
 	zeroBias := make([]float32, channels)
 	dummy, errAlloc := e.Driver.Alloc(int64(channels * 4))
 	if errAlloc == nil && dummy != nil {
-		_ = e.Driver.MemcpyH2D(dummy, unsafe.Slice((*byte)(unsafe.Pointer(&zeroBias[0])), channels*4))
+		_ = e.Driver.MemcpyH2D(dummy, membytes.Of(zeroBias)[:channels*4])
 		e.ZeroBiasCache[channels] = dummy
 		return dummy
 	}
@@ -286,7 +287,7 @@ func (e *MathEngineBase) gemmCustomFallback(transA, transB bool, m, n, k int, al
 			if fn := e.getKernel(backend.KERNEL_GEMM_MMA); fn != nil {
 				rows := rp.GEMMRowsPerBlock()
 				return e.Driver.LaunchKernel(fn, (n+63)/64, (m+rows-1)/rows, 1, 256, 1, 1, 0, stream,
-					A, B, C, uint32(m), uint32(k), uint32(n), uint32(0))
+					A, B, C, intconv.To[uint32](m), intconv.To[uint32](k), intconv.To[uint32](n), uint32(0))
 			}
 		}
 	}
@@ -310,7 +311,7 @@ func (e *MathEngineBase) gemmTiledFallback(tiled, axpby backend.Function, transA
 		tb = 1
 	}
 	if alpha == 1.0 && beta == 0.0 {
-		return e.dispatch2D(ctx, tiled, m, n, A, B, C, int32(m), int32(n), int32(k), ta, tb, int32(lda), int32(ldb), int32(ldc))
+		return e.dispatch2D(ctx, tiled, m, n, A, B, C, intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](k), ta, tb, intconv.To[int32](lda), intconv.To[int32](ldb), intconv.To[int32](ldc))
 	}
 	if axpby == nil {
 		return fmt.Errorf("%s: no BLAS handle and gemm_axpby_kernel, which applies alpha and beta, not loaded", e.Vendor.Label())
@@ -320,10 +321,10 @@ func (e *MathEngineBase) gemmTiledFallback(tiled, axpby backend.Function, transA
 		return err
 	}
 	defer e.Driver.Free(tmp)
-	if err := e.dispatch2D(ctx, tiled, m, n, A, B, tmp, int32(m), int32(n), int32(k), ta, tb, int32(lda), int32(ldb), int32(n)); err != nil {
+	if err := e.dispatch2D(ctx, tiled, m, n, A, B, tmp, intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](k), ta, tb, intconv.To[int32](lda), intconv.To[int32](ldb), intconv.To[int32](n)); err != nil {
 		return err
 	}
-	if err := e.dispatch2D(ctx, axpby, m, n, tmp, C, int32(m), int32(n), int32(ldc), alpha, beta); err != nil {
+	if err := e.dispatch2D(ctx, axpby, m, n, tmp, C, intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](ldc), alpha, beta); err != nil {
 		return err
 	}
 	return e.Driver.SynchronizeDevice()
@@ -361,14 +362,14 @@ func (e *MathEngineBase) RMSNorm(ctx backend.DriverContext, in, gamma, out backe
 		batchSeq, 1, 1,
 		256, 1, 1,
 		0, ctx.Stream,
-		in, gamma, out, uint32(hiddenDim), uint32(nT), float32(eps),
+		in, gamma, out, intconv.To[uint32](hiddenDim), uint32(nT), float32(eps),
 	)
 }
 
 func (e *MathEngineBase) SoftCap(ctx backend.DriverContext, in, out backend.DevicePtr, capVal float32, n int) error {
 	fn := e.getKernel(backend.KERNEL_SOFTCAP)
 	if fn != nil {
-		return e.dispatch1D(ctx, fn, n, in, out, float32(capVal), int32(n))
+		return e.dispatch1D(ctx, fn, n, in, out, float32(capVal), intconv.To[int32](n))
 	}
 	return errors.New("softcap kernel not loaded")
 }
@@ -401,7 +402,7 @@ func (e *MathEngineBase) Softmax(ctx backend.DriverContext, in, out backend.Devi
 		return errors.New("softmax kernel not loaded")
 	}
 	threadsPerBlock := reductionThreadsPerBlock(cols)
-	return e.Driver.LaunchKernel(fn, rows, 1, 1, threadsPerBlock, 1, 1, 0, ctx.Stream, in, out, int32(rows), int32(cols), float32(scale))
+	return e.Driver.LaunchKernel(fn, rows, 1, 1, threadsPerBlock, 1, 1, 0, ctx.Stream, in, out, intconv.To[int32](rows), intconv.To[int32](cols), float32(scale))
 }
 
 func (e *MathEngineBase) SwiGLU(ctx backend.DriverContext, gate, up, out backend.DevicePtr, numElements int) error {
@@ -409,7 +410,7 @@ func (e *MathEngineBase) SwiGLU(ctx backend.DriverContext, gate, up, out backend
 	if fn == nil {
 		return errors.New("swiglu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, gate, up, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, gate, up, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) GeGLU(ctx backend.DriverContext, gate, up, out backend.DevicePtr, numElements int) error {
@@ -417,7 +418,7 @@ func (e *MathEngineBase) GeGLU(ctx backend.DriverContext, gate, up, out backend.
 	if fn == nil {
 		return errors.New("geglu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, gate, up, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, gate, up, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) ResidualAdd(ctx backend.DriverContext, accum, residual backend.DevicePtr, size int) error {
@@ -425,7 +426,7 @@ func (e *MathEngineBase) ResidualAdd(ctx backend.DriverContext, accum, residual 
 	if fn == nil {
 		return errors.New("residual_add kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, size, accum, residual, accum, int32(size), float32(1))
+	return e.dispatch1D(ctx, fn, size, accum, residual, accum, intconv.To[int32](size), float32(1))
 }
 
 func (e *MathEngineBase) SetKVCachePool(pool backend.DevicePtr) {
@@ -437,7 +438,7 @@ func (e *MathEngineBase) Dequantize(ctx backend.DriverContext, in, out backend.D
 	if fn == nil {
 		return errors.New("dequantize kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements), int32(quantType))
+	return e.dispatch1D(ctx, fn, numElements, in, out, intconv.To[int32](numElements), intconv.To[int32](quantType))
 }
 
 // QuantizedMatMul multiplies A by quantized B. For the non-transposed case it
@@ -476,7 +477,7 @@ func (e *MathEngineBase) QuantizedMatMulHalf(ctx backend.DriverContext, A, B, C 
 	if rp, ok := e.Driver.(interface{ GEMMRowsPerBlock() int }); ok && rp.GEMMRowsPerBlock() > 0 {
 		rows = rp.GEMMRowsPerBlock()
 	}
-	return e.Driver.LaunchKernel(fn, (N+63)/64, (M+rows-1)/rows, 1, 256, 1, 1, 0, ctx.Stream, A, B, C, uint32(M), uint32(K), uint32(N), code)
+	return e.Driver.LaunchKernel(fn, (N+63)/64, (M+rows-1)/rows, 1, 256, 1, 1, 0, ctx.Stream, A, B, C, intconv.To[uint32](M), intconv.To[uint32](K), intconv.To[uint32](N), code)
 }
 
 // denseGEMV names the GEMV kernels of an unquantised weight format, for one activation row and for up to 16. They launch alike.
@@ -510,7 +511,7 @@ func (e *MathEngineBase) quantizedGEMV(ctx backend.DriverContext, A, B, C backen
 		}
 		stream := ctx.Stream
 		if M == 1 {
-			return true, e.Driver.LaunchKernel(sfn, N, 1, 1, 1024, 1, 1, 0, stream, A, B, C, uint32(K), uint32(N))
+			return true, e.Driver.LaunchKernel(sfn, N, 1, 1, 1024, 1, 1, 0, stream, A, B, C, intconv.To[uint32](K), uint32(N))
 		}
 		if M <= 16 {
 			if bfn := e.getKernel(batched); bfn != nil {
@@ -521,13 +522,13 @@ func (e *MathEngineBase) quantizedGEMV(ctx backend.DriverContext, A, B, C backen
 						groups = (N + 7) / 8
 					}
 				}
-				return true, e.Driver.LaunchKernel(bfn, groups, 1, 1, 256, 1, 1, 0, stream, A, B, C, uint32(M), uint32(K), uint32(N))
+				return true, e.Driver.LaunchKernel(bfn, groups, 1, 1, 256, 1, 1, 0, stream, A, B, C, uint32(M), intconv.To[uint32](K), uint32(N))
 			}
 		}
 		for m := 0; m < M; m++ {
 			rowIn := A.Offset(int64(m*K*4), int64(K*4))
 			rowOut := C.Offset(int64(m*N*4), int64(N*4))
-			if err := e.Driver.LaunchKernel(sfn, N, 1, 1, 1024, 1, 1, 0, stream, rowIn, B, rowOut, uint32(K), uint32(N)); err != nil {
+			if err := e.Driver.LaunchKernel(sfn, N, 1, 1, 1024, 1, 1, 0, stream, rowIn, B, rowOut, intconv.To[uint32](K), uint32(N)); err != nil {
 				return true, err
 			}
 		}
@@ -563,21 +564,21 @@ func (e *MathEngineBase) quantizedGEMV(ctx backend.DriverContext, A, B, C backen
 	}
 	const tg = 64
 	launch := func(fn backend.Function, rows uint32, args ...any) error {
-		grid := (uint32(N) + rows - 1) / rows
+		grid := (intconv.To[uint32](N) + rows - 1) / rows
 		return e.Driver.LaunchKernel(fn, int(grid), 1, 1, tg, 1, 1, 0, ctx.Stream, args...)
 	}
 	if M == 1 {
-		return true, launch(sfn, singleRows, A, B, C, uint32(K), uint32(N))
+		return true, launch(sfn, singleRows, A, B, C, intconv.To[uint32](K), uint32(N))
 	}
 	if M <= 16 {
 		if bfn := e.getKernel(batched); bfn != nil {
-			return true, launch(bfn, batchedRows, A, B, C, uint32(M), uint32(K), uint32(N))
+			return true, launch(bfn, batchedRows, A, B, C, uint32(M), intconv.To[uint32](K), uint32(N))
 		}
 	}
 	for m := 0; m < M; m++ {
 		rowIn := A.Offset(int64(m*K*4), int64(K*4))
 		rowOut := C.Offset(int64(m*N*4), int64(N*4))
-		if err := launch(sfn, singleRows, rowIn, B, rowOut, uint32(K), uint32(N)); err != nil {
+		if err := launch(sfn, singleRows, rowIn, B, rowOut, intconv.To[uint32](K), uint32(N)); err != nil {
 			return true, err
 		}
 	}
@@ -589,7 +590,7 @@ func (e *MathEngineBase) GELU(ctx backend.DriverContext, in, out backend.DeviceP
 	if fn == nil {
 		return errors.New("gelu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, in, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) GELUTanh(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -597,7 +598,7 @@ func (e *MathEngineBase) GELUTanh(ctx backend.DriverContext, in, out backend.Dev
 	if fn == nil {
 		return errors.New("gelu_tanh kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, in, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) QuickGELU(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -605,7 +606,7 @@ func (e *MathEngineBase) QuickGELU(ctx backend.DriverContext, in, out backend.De
 	if fn == nil {
 		return errors.New("quick_gelu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) LayerNorm(ctx backend.DriverContext, in, gamma, beta, out backend.DevicePtr, batchSeq, hiddenDim int, eps float32) error {
@@ -614,7 +615,7 @@ func (e *MathEngineBase) LayerNorm(ctx backend.DriverContext, in, gamma, beta, o
 		return errors.New("layernorm kernel not loaded")
 	}
 	threadsPerBlock := reductionThreadsPerBlock(hiddenDim)
-	return e.Driver.LaunchKernel(fn, batchSeq, 1, 1, threadsPerBlock, 1, 1, 0, ctx.Stream, in, gamma, beta, out, int32(hiddenDim), float32(eps))
+	return e.Driver.LaunchKernel(fn, batchSeq, 1, 1, threadsPerBlock, 1, 1, 0, ctx.Stream, in, gamma, beta, out, intconv.To[int32](hiddenDim), float32(eps))
 }
 
 func (e *MathEngineBase) RoPE2D3D(ctx backend.DriverContext, q, k backend.DevicePtr, batchSize, seqLen, numHeads, headDim, dims int, theta float32) error {
@@ -623,7 +624,7 @@ func (e *MathEngineBase) RoPE2D3D(ctx backend.DriverContext, q, k backend.Device
 		return errors.New("rope2d3d kernel not loaded")
 	}
 	totalThreads := batchSize * seqLen * numHeads
-	return e.dispatch1D(ctx, fn, totalThreads, q, k, int32(batchSize), int32(seqLen), int32(numHeads), int32(headDim), int32(dims), float32(theta))
+	return e.dispatch1D(ctx, fn, totalThreads, q, k, intconv.To[int32](batchSize), intconv.To[int32](seqLen), intconv.To[int32](numHeads), intconv.To[int32](headDim), intconv.To[int32](dims), float32(theta))
 }
 
 func (e *MathEngineBase) VisionRoPE2D(ctx backend.DriverContext, q, k, hPos, wPos backend.DevicePtr, seqLen, numHeads, headDim int, theta float32) error {
@@ -632,7 +633,7 @@ func (e *MathEngineBase) VisionRoPE2D(ctx backend.DriverContext, q, k, hPos, wPo
 		return errors.New("vision_rope2d kernel not loaded")
 	}
 	totalThreads := seqLen * numHeads * (headDim / 2)
-	return e.dispatch1D(ctx, fn, totalThreads, q, k, hPos, wPos, int32(seqLen), int32(numHeads), int32(headDim), float32(theta))
+	return e.dispatch1D(ctx, fn, totalThreads, q, k, hPos, wPos, intconv.To[int32](seqLen), intconv.To[int32](numHeads), intconv.To[int32](headDim), float32(theta))
 }
 
 func (e *MathEngineBase) Gemma4VisionRoPE(ctx backend.DriverContext, q, k, xPos, yPos backend.DevicePtr, seqLen, numHeads, headDim int, theta float32) error {
@@ -641,7 +642,7 @@ func (e *MathEngineBase) Gemma4VisionRoPE(ctx backend.DriverContext, q, k, xPos,
 		return errors.New("gemma4_vision_rope kernel not loaded")
 	}
 	totalThreads := seqLen * numHeads * (headDim / 4)
-	return e.dispatch1D(ctx, fn, totalThreads, q, k, xPos, yPos, int32(seqLen), int32(numHeads), int32(headDim), float32(theta))
+	return e.dispatch1D(ctx, fn, totalThreads, q, k, xPos, yPos, intconv.To[int32](seqLen), intconv.To[int32](numHeads), intconv.To[int32](headDim), float32(theta))
 }
 
 func (e *MathEngineBase) Conv2D(ctx backend.DriverContext, in, weight, bias, out backend.DevicePtr, batch, inChan, outChan, inH, inW, kH, kW, sH, sW, pH, pW int) error {
@@ -654,7 +655,7 @@ func (e *MathEngineBase) Conv2D(ctx backend.DriverContext, in, weight, bias, out
 	// The grid core/engine/compile.compileConv2D writes for the same kernel: 8 x 8 outputs by 4 tiles of conv2DOCTile
 	// output channels per block, so the eager and the compiled convolution are the same reduction.
 	ocTiles := (outChan + conv2DOCTile - 1) / conv2DOCTile
-	return e.Driver.LaunchKernel(fn, (outW+7)/8, (outH+7)/8, (batch*ocTiles+3)/4, 8, 8, 4, 0, ctx.Stream, in, weight, bias, out, int32(batch), int32(inChan), int32(outChan), int32(inH), int32(inW), int32(kH), int32(kW), int32(sH), int32(sW), int32(pH), int32(pW))
+	return e.Driver.LaunchKernel(fn, (outW+7)/8, (outH+7)/8, (batch*ocTiles+3)/4, 8, 8, 4, 0, ctx.Stream, in, weight, bias, out, intconv.To[int32](batch), intconv.To[int32](inChan), intconv.To[int32](outChan), intconv.To[int32](inH), intconv.To[int32](inW), intconv.To[int32](kH), intconv.To[int32](kW), intconv.To[int32](sH), intconv.To[int32](sW), intconv.To[int32](pH), intconv.To[int32](pW))
 }
 
 // conv2DOCTile is the number of output channels one conv2d_kernel thread computes (MG_CONV_OC_TILE of the shaders).
@@ -665,7 +666,7 @@ func (e *MathEngineBase) DepthwiseConv2D(ctx backend.DriverContext, in, weight, 
 	if fn == nil {
 		return errors.New("depthwise_conv2d kernel not loaded")
 	}
-	return e.Driver.LaunchKernel(fn, (outW+15)/16, (outH+15)/16, channels, 16, 16, 1, 0, ctx.Stream, in, weight, bias, out, int32(channels), int32(inH), int32(inW), int32(kH), int32(kW), int32(sH), int32(sW), int32(padTop), int32(padLeft), int32(outH), int32(outW))
+	return e.Driver.LaunchKernel(fn, (outW+15)/16, (outH+15)/16, channels, 16, 16, 1, 0, ctx.Stream, in, weight, bias, out, intconv.To[int32](channels), intconv.To[int32](inH), intconv.To[int32](inW), intconv.To[int32](kH), intconv.To[int32](kW), intconv.To[int32](sH), intconv.To[int32](sW), intconv.To[int32](padTop), intconv.To[int32](padLeft), intconv.To[int32](outH), intconv.To[int32](outW))
 }
 
 // isIdentityPerm reports whether perm leaves every axis in place.
@@ -702,17 +703,17 @@ func (e *MathEngineBase) TransposePermute(ctx backend.DriverContext, in, out bac
 		p4[offset+i] = perm[i] + offset
 	}
 	inS := [4]int32{0, 0, 0, 1}
-	inS[2] = int32(sh4[3])
-	inS[1] = inS[2] * int32(sh4[2])
-	inS[0] = inS[1] * int32(sh4[1])
-	outShape := [4]int32{int32(sh4[p4[0]]), int32(sh4[p4[1]]), int32(sh4[p4[2]]), int32(sh4[p4[3]])}
+	inS[2] = intconv.To[int32](sh4[3])
+	inS[1] = inS[2] * intconv.To[int32](sh4[2])
+	inS[0] = inS[1] * intconv.To[int32](sh4[1])
+	outShape := [4]int32{intconv.To[int32](sh4[p4[0]]), intconv.To[int32](sh4[p4[1]]), intconv.To[int32](sh4[p4[2]]), intconv.To[int32](sh4[p4[3]])}
 	outS := [4]int32{0, 0, 0, 1}
 	outS[2] = outShape[3]
 	outS[1] = outS[2] * outShape[2]
 	outS[0] = outS[1] * outShape[1]
 
 	return e.dispatch1D(ctx, fn, totalElements, in, out, int32(4), int32(totalElements),
-		inS, outS, [4]int32{int32(p4[0]), int32(p4[1]), int32(p4[2]), int32(p4[3])})
+		inS, outS, [4]int32{intconv.To[int32](p4[0]), intconv.To[int32](p4[1]), intconv.To[int32](p4[2]), intconv.To[int32](p4[3])})
 }
 
 func (e *MathEngineBase) STFT(ctx backend.DriverContext, in, out backend.DevicePtr, batch, signalLen, fftSize, hopSize, windowSize int) error {
@@ -722,7 +723,7 @@ func (e *MathEngineBase) STFT(ctx backend.DriverContext, in, out backend.DeviceP
 	}
 	numFrames := (signalLen-windowSize)/hopSize + 1
 	numFreqs := fftSize/2 + 1
-	return e.Driver.LaunchKernel(fn, (numFreqs+15)/16, numFrames, batch, 16, 1, 1, 0, ctx.Stream, in, out, int32(batch), int32(signalLen), int32(fftSize), int32(hopSize), int32(windowSize))
+	return e.Driver.LaunchKernel(fn, (numFreqs+15)/16, numFrames, batch, 16, 1, 1, 0, ctx.Stream, in, out, intconv.To[int32](batch), intconv.To[int32](signalLen), intconv.To[int32](fftSize), intconv.To[int32](hopSize), intconv.To[int32](windowSize))
 }
 
 // STFTWithWindow runs STFT using an explicit per-frame window buffer instead
@@ -734,7 +735,7 @@ func (e *MathEngineBase) STFTWithWindow(ctx backend.DriverContext, in, window, o
 	}
 	numFrames := (signalLen-windowSize)/hopSize + 1
 	numFreqs := fftSize/2 + 1
-	return e.Driver.LaunchKernel(fn, (numFreqs+15)/16, numFrames, batch, 16, 1, 1, 0, ctx.Stream, in, window, out, int32(batch), int32(signalLen), int32(fftSize), int32(hopSize), int32(windowSize))
+	return e.Driver.LaunchKernel(fn, (numFreqs+15)/16, numFrames, batch, 16, 1, 1, 0, ctx.Stream, in, window, out, intconv.To[int32](batch), intconv.To[int32](signalLen), intconv.To[int32](fftSize), intconv.To[int32](hopSize), intconv.To[int32](windowSize))
 }
 
 func (e *MathEngineBase) ElementwiseMul(ctx backend.DriverContext, A, B, C backend.DevicePtr, numElements int) error {
@@ -742,7 +743,7 @@ func (e *MathEngineBase) ElementwiseMul(ctx backend.DriverContext, A, B, C backe
 	if fn == nil {
 		return errors.New("mul kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, A, B, C, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, A, B, C, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) ElementwiseAdd(ctx backend.DriverContext, A, B, C backend.DevicePtr, numElements int) error {
@@ -750,7 +751,7 @@ func (e *MathEngineBase) ElementwiseAdd(ctx backend.DriverContext, A, B, C backe
 	if fn == nil {
 		return errors.New("elementwise_add kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, A, B, C, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, A, B, C, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) Scale(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int, factor float32) error {
@@ -758,7 +759,7 @@ func (e *MathEngineBase) Scale(ctx backend.DriverContext, in, out backend.Device
 	if fn == nil {
 		return errors.New("scale kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements), factor)
+	return e.dispatch1D(ctx, fn, numElements, in, out, intconv.To[int32](numElements), factor)
 }
 
 func (e *MathEngineBase) BiasAdd(ctx backend.DriverContext, in, bias, out backend.DevicePtr, numRows, numCols int) error {
@@ -766,7 +767,7 @@ func (e *MathEngineBase) BiasAdd(ctx backend.DriverContext, in, bias, out backen
 	if fn == nil {
 		return errors.New("bias_add kernel not loaded")
 	}
-	return e.dispatch2D(ctx, fn, numRows, numCols, in, bias, out, int32(numRows), int32(numCols))
+	return e.dispatch2D(ctx, fn, numRows, numCols, in, bias, out, intconv.To[int32](numRows), intconv.To[int32](numCols))
 }
 
 func (e *MathEngineBase) ReLU(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -774,7 +775,7 @@ func (e *MathEngineBase) ReLU(ctx backend.DriverContext, in, out backend.DeviceP
 	if fn == nil {
 		return errors.New("relu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) SiLU(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -782,7 +783,7 @@ func (e *MathEngineBase) SiLU(ctx backend.DriverContext, in, out backend.DeviceP
 	if fn == nil {
 		return errors.New("silu kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) Sigmoid(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -790,7 +791,7 @@ func (e *MathEngineBase) Sigmoid(ctx backend.DriverContext, in, out backend.Devi
 	if fn == nil {
 		return errors.New("sigmoid kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, (numElements+3)/4, in, out, intconv.To[int32](numElements))
 }
 
 // GPUTopKBatch writes the top-K logit values and indices per token, using the
@@ -811,7 +812,7 @@ func (e *MathEngineBase) GPUTopKBatch(ctx backend.DriverContext, logits, outVals
 	if fn == nil {
 		return errors.New("topk_batch kernel not loaded")
 	}
-	return e.Driver.LaunchKernel(fn, batchTokens, 1, 1, 256, 1, 1, 0, ctx.Stream, logits, outVals, outIdx, int32(vocabSize), int32(K))
+	return e.Driver.LaunchKernel(fn, batchTokens, 1, 1, 256, 1, 1, 0, ctx.Stream, logits, outVals, outIdx, intconv.To[int32](vocabSize), intconv.To[int32](K))
 }
 
 // topKGroups picks the stage-1 group count for two-stage top-K: a power of
@@ -840,11 +841,11 @@ func (e *MathEngineBase) topKTwoStage(ctx backend.DriverContext, logits, outVals
 		return false, nil
 	}
 	if err := e.Driver.LaunchKernel(fn1, G, batchTokens, 1, 256, 1, 1, 0, ctx.Stream,
-		logits, partV, partI, uint32(vocabSize), uint32(K), uint32(G)); err != nil {
+		logits, partV, partI, intconv.To[uint32](vocabSize), intconv.To[uint32](K), intconv.To[uint32](G)); err != nil {
 		return true, err
 	}
 	return true, e.Driver.LaunchKernel(fn2, batchTokens, 1, 1, 256, 1, 1, 0, ctx.Stream,
-		partV, partI, outVals, outIdx, uint32(nCand), uint32(K))
+		partV, partI, outVals, outIdx, intconv.To[uint32](nCand), intconv.To[uint32](K))
 }
 
 func (e *MathEngineBase) ensureTopKScratch(n int) (backend.DevicePtr, backend.DevicePtr, error) {
@@ -884,7 +885,7 @@ func (e *MathEngineBase) GatherLogits(ctx backend.DriverContext, logits, indices
 	if batchTokens < 1 {
 		batchTokens = 1
 	}
-	return e.dispatch1D(ctx, fn, batchTokens*n, logits, indices, out, int32(n), int32(vocabSize), int32(batchTokens))
+	return e.dispatch1D(ctx, fn, batchTokens*n, logits, indices, out, intconv.To[int32](n), intconv.To[int32](vocabSize), int32(batchTokens))
 }
 
 func (e *MathEngineBase) EmbeddingLookup(ctx backend.DriverContext, table, out backend.DevicePtr, tokenID, embDim int, quantType backend.QuantType, scale float32) error {
@@ -895,7 +896,7 @@ func (e *MathEngineBase) EmbeddingLookup(ctx backend.DriverContext, table, out b
 	if scale == 0.0 {
 		scale = 1.0
 	}
-	return e.dispatch1D(ctx, fn, embDim, table, out, int32(tokenID), int32(embDim), int32(quantType), float32(scale))
+	return e.dispatch1D(ctx, fn, embDim, table, out, intconv.To[int32](tokenID), intconv.To[int32](embDim), intconv.To[int32](quantType), float32(scale))
 }
 
 func (e *MathEngineBase) BatchEmbeddingLookup(ctx backend.DriverContext, table, out, tokenIDs backend.DevicePtr, seqLen, embDim int, quantType backend.QuantType, scale float32) error {
@@ -906,7 +907,7 @@ func (e *MathEngineBase) BatchEmbeddingLookup(ctx backend.DriverContext, table, 
 	if scale == 0.0 {
 		scale = 1.0
 	}
-	return e.Driver.LaunchKernel(fn, seqLen, 1, 1, 256, 1, 1, 0, ctx.Stream, table, out, tokenIDs, int32(seqLen), int32(embDim), int32(quantType), float32(scale))
+	return e.Driver.LaunchKernel(fn, seqLen, 1, 1, 256, 1, 1, 0, ctx.Stream, table, out, tokenIDs, intconv.To[int32](seqLen), intconv.To[int32](embDim), intconv.To[int32](quantType), float32(scale))
 }
 
 func (e *MathEngineBase) GroupNorm(ctx backend.DriverContext, in, gamma, beta, out backend.DevicePtr, batch, channels, height, width, numGroups int, eps float32) error {
@@ -921,7 +922,7 @@ func (e *MathEngineBase) GroupNorm(ctx backend.DriverContext, in, gamma, beta, o
 	if beta == nil {
 		beta, hasBeta = in, 0
 	}
-	return e.Driver.LaunchKernel(fn, numGroups, batch, 1, backend.GroupNormThreads, 1, 1, 0, ctx.Stream, in, gamma, beta, out, int32(batch), int32(channels), int32(height), int32(width), int32(numGroups), float32(eps), hasGamma, hasBeta)
+	return e.Driver.LaunchKernel(fn, numGroups, batch, 1, backend.GroupNormThreads, 1, 1, 0, ctx.Stream, in, gamma, beta, out, intconv.To[int32](batch), intconv.To[int32](channels), intconv.To[int32](height), intconv.To[int32](width), intconv.To[int32](numGroups), float32(eps), hasGamma, hasBeta)
 }
 
 // BatchNorm1D normalizes a channels x length buffer using precomputed
@@ -932,7 +933,7 @@ func (e *MathEngineBase) BatchNorm1D(ctx backend.DriverContext, in, gamma, beta,
 		return errors.New("batchnorm1d kernel not loaded")
 	}
 	total := channels * length
-	return e.dispatch1D(ctx, fn, total, in, gamma, beta, mean, variance, out, int32(channels), int32(length), float32(eps))
+	return e.dispatch1D(ctx, fn, total, in, gamma, beta, mean, variance, out, intconv.To[int32](channels), intconv.To[int32](length), float32(eps))
 }
 
 func (e *MathEngineBase) ConvTranspose2D(ctx backend.DriverContext, in, weight, bias, out backend.DevicePtr, batch, inChan, outChan, inH, inW, kH, kW, sH, sW, pH, pW int) error {
@@ -942,7 +943,7 @@ func (e *MathEngineBase) ConvTranspose2D(ctx backend.DriverContext, in, weight, 
 	}
 	outH := (inH-1)*sH - 2*pH + kH
 	outW := (inW-1)*sW - 2*pW + kW
-	return e.Driver.LaunchKernel(fn, outW, outH, outChan*batch, 1, 1, 1, 0, ctx.Stream, in, weight, bias, out, int32(batch), int32(inChan), int32(outChan), int32(inH), int32(inW), int32(kH), int32(kW), int32(sH), int32(sW), int32(pH), int32(pW))
+	return e.Driver.LaunchKernel(fn, outW, outH, outChan*batch, 1, 1, 1, 0, ctx.Stream, in, weight, bias, out, intconv.To[int32](batch), intconv.To[int32](inChan), intconv.To[int32](outChan), intconv.To[int32](inH), intconv.To[int32](inW), intconv.To[int32](kH), intconv.To[int32](kW), intconv.To[int32](sH), intconv.To[int32](sW), intconv.To[int32](pH), intconv.To[int32](pW))
 }
 
 func (e *MathEngineBase) Concat(ctx backend.DriverContext, A, B, out backend.DevicePtr, outerDim, innerDimA, innerDimB int) error {
@@ -951,7 +952,7 @@ func (e *MathEngineBase) Concat(ctx backend.DriverContext, A, B, out backend.Dev
 		return errors.New("concat kernel not loaded")
 	}
 	totalElements := outerDim * (innerDimA + innerDimB)
-	return e.dispatch1D(ctx, fn, totalElements, A, B, out, int32(outerDim), int32(innerDimA), int32(innerDimB))
+	return e.dispatch1D(ctx, fn, totalElements, A, B, out, intconv.To[int32](outerDim), intconv.To[int32](innerDimA), intconv.To[int32](innerDimB))
 }
 
 func (e *MathEngineBase) TensorConcat(ctx backend.DriverContext, dInputs []backend.DevicePtr, dOut backend.DevicePtr, dim int, shapes [][]int) error {
@@ -1005,7 +1006,7 @@ func (e *MathEngineBase) Slice(ctx backend.DriverContext, in, out backend.Device
 		return errors.New("slice kernel not loaded")
 	}
 	totalElements := outerDim * sliceLen
-	return e.dispatch1D(ctx, fn, totalElements, in, out, int32(outerDim), int32(innerDim), int32(sliceStart), int32(sliceLen))
+	return e.dispatch1D(ctx, fn, totalElements, in, out, intconv.To[int32](outerDim), intconv.To[int32](innerDim), intconv.To[int32](sliceStart), intconv.To[int32](sliceLen))
 }
 
 func (e *MathEngineBase) CrossAttention(ctx backend.DriverContext, q, k, v, out backend.DevicePtr, batch, seqLenQ, seqLenKV, nHeads, headDim int, scale float32) error {
@@ -1019,7 +1020,7 @@ func (e *MathEngineBase) CrossAttentionCausal(ctx backend.DriverContext, q, k, v
 		if isCausal {
 			causalInt = 1
 		}
-		return e.dispatch1D(ctx, fn, batch*seqLenQ*nHeads, q, k, v, out, int32(batch), int32(seqLenQ), int32(seqLenKV), int32(nHeads), int32(headDim), float32(scale), causalInt)
+		return e.dispatch1D(ctx, fn, batch*seqLenQ*nHeads, q, k, v, out, intconv.To[int32](batch), intconv.To[int32](seqLenQ), intconv.To[int32](seqLenKV), intconv.To[int32](nHeads), intconv.To[int32](headDim), float32(scale), causalInt)
 	}
 	return errors.New("cross_attention kernel not loaded")
 }
@@ -1037,13 +1038,13 @@ func (e *MathEngineBase) WindowedAttention(ctx backend.DriverContext, q, k, v, s
 		name, rpw := backend.WindowedAttentionWMMAKernel(headDim)
 		if wfn := e.getKernel(string(name)); wfn != nil {
 			return e.Driver.LaunchKernel(wfn, (queryCount+rpw-1)/rpw, nHeads, 1, 32, 1, 1, 0, ctx.Stream,
-				q, k, v, segs, out, int32(numSegs), int32(numTokens), int32(nHeads), int32(headDim), float32(scale), int32(queryStart), int32(queryCount))
+				q, k, v, segs, out, intconv.To[int32](numSegs), intconv.To[int32](numTokens), intconv.To[int32](nHeads), intconv.To[int32](headDim), float32(scale), intconv.To[int32](queryStart), intconv.To[int32](queryCount))
 		}
 	}
 	total := queryCount * nHeads
 	blocks := (total + 255) / 256
 	return e.Driver.LaunchKernel(fn, blocks, 1, 1, 256, 1, 1, 0, ctx.Stream,
-		q, k, v, segs, out, int32(numSegs), int32(numTokens), int32(nHeads), int32(headDim), float32(scale), int32(queryStart), int32(queryCount))
+		q, k, v, segs, out, intconv.To[int32](numSegs), intconv.To[int32](numTokens), intconv.To[int32](nHeads), intconv.To[int32](headDim), float32(scale), intconv.To[int32](queryStart), intconv.To[int32](queryCount))
 }
 
 func (e *MathEngineBase) Sqrt(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -1051,7 +1052,7 @@ func (e *MathEngineBase) Sqrt(ctx backend.DriverContext, in, out backend.DeviceP
 	if fn == nil {
 		return errors.New("sqrt kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, in, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) Exp(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int) error {
@@ -1059,7 +1060,7 @@ func (e *MathEngineBase) Exp(ctx backend.DriverContext, in, out backend.DevicePt
 	if fn == nil {
 		return errors.New("exp kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, in, out, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) LogEpsilon(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int, floor float32) error {
@@ -1067,7 +1068,7 @@ func (e *MathEngineBase) LogEpsilon(ctx backend.DriverContext, in, out backend.D
 	if fn == nil {
 		return errors.New("log_epsilon kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, in, out, int32(numElements), floor)
+	return e.dispatch1D(ctx, fn, numElements, in, out, intconv.To[int32](numElements), floor)
 }
 
 func (e *MathEngineBase) Clamp(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int, minVal, maxVal float32) error {
@@ -1075,7 +1076,7 @@ func (e *MathEngineBase) Clamp(ctx backend.DriverContext, in, out backend.Device
 	if fn == nil {
 		return errors.New("clamp kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, in, out, minVal, maxVal, int32(numElements))
+	return e.dispatch1D(ctx, fn, numElements, in, out, minVal, maxVal, intconv.To[int32](numElements))
 }
 
 func (e *MathEngineBase) NearestUpsample2D(ctx backend.DriverContext, in, out backend.DevicePtr, batch, channels, inH, inW, scaleFactor int) error {
@@ -1084,7 +1085,7 @@ func (e *MathEngineBase) NearestUpsample2D(ctx backend.DriverContext, in, out ba
 		return errors.New("nearest_upsample2d kernel not loaded")
 	}
 	totalElements := batch * channels * inH * scaleFactor * inW * scaleFactor
-	return e.dispatch1D(ctx, fn, totalElements, in, out, int32(batch), int32(channels), int32(inH), int32(inW), int32(scaleFactor))
+	return e.dispatch1D(ctx, fn, totalElements, in, out, intconv.To[int32](batch), intconv.To[int32](channels), intconv.To[int32](inH), intconv.To[int32](inW), intconv.To[int32](scaleFactor))
 }
 
 func (e *MathEngineBase) CFGGuidance(ctx backend.DriverContext, cond, uncond, out backend.DevicePtr, numElements int, scale float32) error {
@@ -1092,7 +1093,7 @@ func (e *MathEngineBase) CFGGuidance(ctx backend.DriverContext, cond, uncond, ou
 	if fn == nil {
 		return errors.New("cfg_guidance kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, cond, uncond, out, int32(numElements), float32(scale))
+	return e.dispatch1D(ctx, fn, numElements, cond, uncond, out, intconv.To[int32](numElements), float32(scale))
 }
 
 func (e *MathEngineBase) EulerStep(ctx backend.DriverContext, sample, modelOutput, prevSample backend.DevicePtr, numElements int, sqrtOneMinusAlpha, sqrtAlpha, sigmaT, dtCoeff float32) error {
@@ -1100,7 +1101,7 @@ func (e *MathEngineBase) EulerStep(ctx backend.DriverContext, sample, modelOutpu
 	if fn == nil {
 		return errors.New("euler_step kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, numElements, sample, modelOutput, prevSample, int32(numElements), float32(sqrtOneMinusAlpha), float32(sqrtAlpha), float32(sigmaT), float32(dtCoeff))
+	return e.dispatch1D(ctx, fn, numElements, sample, modelOutput, prevSample, intconv.To[int32](numElements), float32(sqrtOneMinusAlpha), float32(sqrtAlpha), float32(sigmaT), float32(dtCoeff))
 }
 
 func (e *MathEngineBase) ComputeEulerSchedule(ctx backend.DriverContext, outTimesteps, outSigmas, outDtCoeffs, outSqrtOneMinusAlpha, outSqrtAlpha backend.DevicePtr, numTrainTimesteps, numInferenceSteps int, betaStart, betaEnd float32) error {
@@ -1108,7 +1109,7 @@ func (e *MathEngineBase) ComputeEulerSchedule(ctx backend.DriverContext, outTime
 	if fn == nil {
 		return errors.New("euler_schedule kernel not loaded")
 	}
-	return e.dispatch1D(ctx, fn, 256, outTimesteps, outSigmas, outDtCoeffs, outSqrtOneMinusAlpha, outSqrtAlpha, int32(numTrainTimesteps), int32(numInferenceSteps), float32(betaStart), float32(betaEnd))
+	return e.dispatch1D(ctx, fn, 256, outTimesteps, outSigmas, outDtCoeffs, outSqrtOneMinusAlpha, outSqrtAlpha, intconv.To[int32](numTrainTimesteps), intconv.To[int32](numInferenceSteps), float32(betaStart), float32(betaEnd))
 }
 
 func (e *MathEngineBase) ConcatDualEmb(ctx backend.DriverContext, emb1, emb2, out backend.DevicePtr, contextLen, dim1, dim2 int) error {
@@ -1117,7 +1118,7 @@ func (e *MathEngineBase) ConcatDualEmb(ctx backend.DriverContext, emb1, emb2, ou
 		return errors.New("concat_dual_emb kernel not loaded")
 	}
 	totalDim := dim1 + dim2
-	return e.dispatch2D(ctx, fn, contextLen, totalDim, emb1, emb2, out, int32(contextLen), int32(dim1), int32(dim2))
+	return e.dispatch2D(ctx, fn, contextLen, totalDim, emb1, emb2, out, intconv.To[int32](contextLen), intconv.To[int32](dim1), intconv.To[int32](dim2))
 }
 
 func (e *MathEngineBase) BiasAddNCHW(ctx backend.DriverContext, in, bias, out backend.DevicePtr, batch, channels, spatial int) error {
@@ -1126,7 +1127,7 @@ func (e *MathEngineBase) BiasAddNCHW(ctx backend.DriverContext, in, bias, out ba
 		return errors.New("bias_add_nchw kernel not loaded")
 	}
 	totalElements := batch * channels * spatial
-	return e.dispatch1D(ctx, fn, totalElements, in, bias, out, int32(batch), int32(channels), int32(spatial))
+	return e.dispatch1D(ctx, fn, totalElements, in, bias, out, intconv.To[int32](batch), intconv.To[int32](channels), intconv.To[int32](spatial))
 }
 
 func (e *MathEngineBase) Idefics3Merge(ctx backend.DriverContext, in, out backend.DevicePtr, gridH, gridW, scaleFactor, channels int) error {
@@ -1137,7 +1138,7 @@ func (e *MathEngineBase) Idefics3Merge(ctx backend.DriverContext, in, out backen
 		numTokens := groupH * groupW
 		mergedDim := scaleFactor * scaleFactor * channels
 		totalElements := numTokens * mergedDim
-		return e.dispatch1D(ctx, fn, totalElements, in, out, int32(gridH), int32(gridW), int32(scaleFactor), int32(channels))
+		return e.dispatch1D(ctx, fn, totalElements, in, out, intconv.To[int32](gridH), intconv.To[int32](gridW), intconv.To[int32](scaleFactor), intconv.To[int32](channels))
 	}
 	return errors.New("idefics3_merge kernel not loaded")
 }
@@ -1145,7 +1146,7 @@ func (e *MathEngineBase) Idefics3Merge(ctx backend.DriverContext, in, out backen
 func (e *MathEngineBase) AddAndScale(ctx backend.DriverContext, A, B, out backend.DevicePtr, scale float32, numElements int) error {
 	fn := e.getKernel(backend.KERNEL_ADD_AND_SCALE)
 	if fn != nil {
-		return e.dispatch1D(ctx, fn, numElements, A, B, out, float32(scale), int32(numElements))
+		return e.dispatch1D(ctx, fn, numElements, A, B, out, float32(scale), intconv.To[int32](numElements))
 	}
 	return errors.New("add_and_scale kernel not loaded")
 }
@@ -1154,7 +1155,7 @@ func (e *MathEngineBase) TransposePLE(ctx backend.DriverContext, in, out backend
 	fn := e.getKernel(backend.KERNEL_TRANSPOSE_PLE)
 	if fn != nil {
 		totalElements := seqLen * numLayers * pleDim
-		return e.dispatch1D(ctx, fn, totalElements, in, out, int32(seqLen), int32(numLayers), int32(pleDim))
+		return e.dispatch1D(ctx, fn, totalElements, in, out, intconv.To[int32](seqLen), intconv.To[int32](numLayers), intconv.To[int32](pleDim))
 	}
 	return errors.New("transpose_ple kernel not loaded")
 }
@@ -1195,7 +1196,7 @@ func (e *MathEngineBase) Conv1D(ctx backend.DriverContext, in, weight, bias, out
 	}
 	return e.Driver.LaunchKernel(fn, (outT+31)/32, (outChan+7)/8, 1, 32, 8, 1, 0, ctx.Stream,
 		in, weight, bias, out,
-		int32(inChan), int32(outChan), int32(inT), int32(kernel), int32(stride), int32(dilation), int32(groups), int32(outT))
+		intconv.To[int32](inChan), intconv.To[int32](outChan), intconv.To[int32](inT), intconv.To[int32](kernel), intconv.To[int32](stride), intconv.To[int32](dilation), intconv.To[int32](groups), intconv.To[int32](outT))
 }
 
 func (e *MathEngineBase) ConvTranspose1D(ctx backend.DriverContext, in, weight, bias, out backend.DevicePtr, inChan, outChan, inT, kernel, stride, groups, outT int) error {
@@ -1205,7 +1206,7 @@ func (e *MathEngineBase) ConvTranspose1D(ctx backend.DriverContext, in, weight, 
 	}
 	return e.Driver.LaunchKernel(fn, (outT+31)/32, (outChan+7)/8, 1, 32, 8, 1, 0, ctx.Stream,
 		in, weight, bias, out,
-		int32(inChan), int32(outChan), int32(inT), int32(kernel), int32(stride), int32(groups), int32(outT))
+		intconv.To[int32](inChan), intconv.To[int32](outChan), intconv.To[int32](inT), intconv.To[int32](kernel), intconv.To[int32](stride), intconv.To[int32](groups), intconv.To[int32](outT))
 }
 
 func (e *MathEngineBase) ELU(ctx backend.DriverContext, in, out backend.DevicePtr, numElements int, alpha float32) error {
@@ -1213,7 +1214,7 @@ func (e *MathEngineBase) ELU(ctx backend.DriverContext, in, out backend.DevicePt
 	if fn == nil {
 		return errors.New("elu kernel not loaded")
 	}
-	return e.Driver.LaunchKernel(fn, (numElements+255)/256, 1, 1, 256, 1, 1, 0, ctx.Stream, in, out, int32(numElements), alpha)
+	return e.Driver.LaunchKernel(fn, (numElements+255)/256, 1, 1, 256, 1, 1, 0, ctx.Stream, in, out, intconv.To[int32](numElements), alpha)
 }
 
 func (e *MathEngineBase) VarianceNorm(ctx backend.DriverContext, in, alpha, out backend.DevicePtr, batchSeq, hiddenDim int, eps float32) error {
@@ -1221,7 +1222,7 @@ func (e *MathEngineBase) VarianceNorm(ctx backend.DriverContext, in, alpha, out 
 	if fn == nil {
 		return errors.New("variancenorm kernel not loaded")
 	}
-	return e.Driver.LaunchKernel(fn, batchSeq, 1, 1, 32, 1, 1, 0, ctx.Stream, in, alpha, out, int32(hiddenDim), eps)
+	return e.Driver.LaunchKernel(fn, batchSeq, 1, 1, 32, 1, 1, 0, ctx.Stream, in, alpha, out, intconv.To[int32](hiddenDim), eps)
 }
 
 // CachedSelfAttention computes single-query attention over the KV cache for
@@ -1237,7 +1238,7 @@ func (e *MathEngineBase) CachedSelfAttention(ctx backend.DriverContext, q, kCach
 	}
 	return e.Driver.LaunchKernel(fn, nHeads, 1, 1, 32, 1, 1, (32*headDim+3*32)*4, ctx.Stream,
 		q, kCache, vCache, out,
-		int32(nHeads), int32(headDim), int32(cacheCapacity), int32(validLen), int32(windowStart), scale)
+		intconv.To[int32](nHeads), int32(headDim), intconv.To[int32](cacheCapacity), intconv.To[int32](validLen), intconv.To[int32](windowStart), scale)
 }
 
 func (e *MathEngineBase) RoPEInterleaved(ctx backend.DriverContext, q, k backend.DevicePtr, numHeads, numKVHeads, headDim, pos int, theta float32) error {
@@ -1247,7 +1248,7 @@ func (e *MathEngineBase) RoPEInterleaved(ctx backend.DriverContext, q, k backend
 	}
 	total := numHeads * (headDim / 2)
 	return e.Driver.LaunchKernel(fn, (total+255)/256, 1, 1, 256, 1, 1, 0, ctx.Stream,
-		q, k, uint32(numHeads), uint32(numKVHeads), uint32(headDim), int32(pos), theta)
+		q, k, intconv.To[uint32](numHeads), intconv.To[uint32](numKVHeads), intconv.To[uint32](headDim), intconv.To[int32](pos), theta)
 }
 
 func (e *MathEngineBase) CachedSelfAttentionBatched(ctx backend.DriverContext, q, kCache, vCache, out backend.DevicePtr, nHeads, headDim, cacheCapacity, queryStart, numQueries, context int, scale float32) error {
@@ -1260,7 +1261,7 @@ func (e *MathEngineBase) CachedSelfAttentionBatched(ctx backend.DriverContext, q
 	}
 	return e.Driver.LaunchKernel(fn, nHeads, numQueries, 1, 32, 1, 1, (32*headDim+96)*4, ctx.Stream,
 		q, kCache, vCache, out,
-		int32(nHeads), int32(headDim), int32(cacheCapacity), int32(queryStart), int32(numQueries), int32(context), scale)
+		intconv.To[int32](nHeads), int32(headDim), intconv.To[int32](cacheCapacity), intconv.To[int32](queryStart), intconv.To[int32](numQueries), intconv.To[int32](context), scale)
 }
 
 func (e *MathEngineBase) RoPEInterleavedBatched(ctx backend.DriverContext, q, k backend.DevicePtr, numRows, numHeads, numKVHeads, headDim, startPos int, theta float32) error {
@@ -1270,7 +1271,7 @@ func (e *MathEngineBase) RoPEInterleavedBatched(ctx backend.DriverContext, q, k 
 	}
 	perRow := numHeads * (headDim / 2)
 	return e.Driver.LaunchKernel(fn, (perRow+63)/64, numRows, 1, 64, 1, 1, 0, ctx.Stream,
-		q, k, uint32(numRows), uint32(numHeads), uint32(numKVHeads), uint32(headDim), int32(startPos), theta)
+		q, k, intconv.To[uint32](numRows), intconv.To[uint32](numHeads), intconv.To[uint32](numKVHeads), intconv.To[uint32](headDim), intconv.To[int32](startPos), theta)
 }
 
 func (e *MathEngineBase) RowScale(ctx backend.DriverContext, in, scale, out backend.DevicePtr, rows, cols int) error {
@@ -1279,7 +1280,7 @@ func (e *MathEngineBase) RowScale(ctx backend.DriverContext, in, scale, out back
 		return errors.New("row_scale kernel not loaded")
 	}
 	total := rows * cols
-	return e.Driver.LaunchKernel(fn, (total+255)/256, 1, 1, 256, 1, 1, 0, ctx.Stream, in, scale, out, int32(rows), int32(cols))
+	return e.Driver.LaunchKernel(fn, (total+255)/256, 1, 1, 256, 1, 1, 0, ctx.Stream, in, scale, out, intconv.To[int32](rows), intconv.To[int32](cols))
 }
 
 // HasKernel reports whether the named custom kernel was found in the loaded
@@ -1307,9 +1308,9 @@ func (e *MathEngineBase) KVTreeCompact(ctx backend.DriverContext, kv, table, mov
 		return nil
 	}
 	if blockBytes > 0 {
-		return e.Driver.LaunchKernel(fn, nRegions, rows, 1, 256, 1, 1, 0, ctx.Stream, kv, table, moves, int32(maxMoves), perSeqFloats, int32(blockBytes))
+		return e.Driver.LaunchKernel(fn, nRegions, rows, 1, 256, 1, 1, 0, ctx.Stream, kv, table, moves, intconv.To[int32](maxMoves), perSeqFloats, intconv.To[int32](blockBytes))
 	}
-	return e.Driver.LaunchKernel(fn, nRegions, rows, 1, 256, 1, 1, 0, ctx.Stream, kv, table, moves, int32(maxMoves), perSeqFloats)
+	return e.Driver.LaunchKernel(fn, nRegions, rows, 1, 256, 1, 1, 0, ctx.Stream, kv, table, moves, intconv.To[int32](maxMoves), perSeqFloats)
 }
 
 // KShift rotates N slots of every head of a K plane forward by p.Delta positions, in place, in the pool format (fp32 or q8_0).
@@ -1328,7 +1329,7 @@ func (e *MathEngineBase) KShift(ctx backend.DriverContext, p backend.KShiftParam
 		neox = 1
 	}
 	return e.Driver.LaunchKernel(fn, p.N, p.Heads, 1, 256, 1, 1, 0, ctx.Stream,
-		p.Plane, int32(p.Slot0), int32(p.N), int32(p.HeadStrideVecs), int32(p.HeadDim), int32(rot), neox, p.Theta, int32(p.Delta), fmtCode)
+		p.Plane, intconv.To[int32](p.Slot0), intconv.To[int32](p.N), intconv.To[int32](p.HeadStrideVecs), intconv.To[int32](p.HeadDim), intconv.To[int32](rot), neox, p.Theta, intconv.To[int32](p.Delta), fmtCode)
 }
 
 var _ backend.KShiftOps = (*MathEngineBase)(nil)

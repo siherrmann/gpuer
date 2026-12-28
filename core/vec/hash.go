@@ -23,7 +23,7 @@ func (h *HashEmbedder) Token(tok string) []float32 {
 		return v
 	}
 	f := fnv.New64a()
-	f.Write([]byte(tok))
+	_, _ = f.Write([]byte(tok))
 	st := f.Sum64()
 	v := make([]float32, h.D)
 	var n float64

@@ -3,6 +3,7 @@ package chunkstore
 import (
 	"encoding/binary"
 	"hash/crc32"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,6 +26,13 @@ func newIndex(t *testing.T) (*index, string) {
 		}
 	})
 	return ix, dir
+}
+
+// crash ends ix as a dying process does: what was flushed stays, the system closes the log, no clean marker is written.
+func crash(t *testing.T, ix *index) {
+	t.Helper()
+	require.NoError(t, ix.flush())
+	require.NoError(t, ix.wal.Close())
 }
 
 // entryN is an entry with distinct values in every field.
@@ -128,7 +136,7 @@ func TestOpenIndex(t *testing.T) {
 		ix, err := openIndex(dir)
 		require.NoError(t, err)
 		ix.put(entryN(1))
-		ix.flush() // no clean marker: the process died
+		crash(t, ix)
 
 		again, err := openIndex(dir)
 		require.NoError(t, err)
@@ -195,7 +203,7 @@ func TestIndex_openWAL(t *testing.T) {
 		again, err := openIndex(dir)
 		require.NoError(t, err)
 		again.put(entryN(1))
-		again.flush()
+		crash(t, again)
 		third, err := openIndex(dir)
 		require.NoError(t, err)
 		defer third.closeClean()
@@ -231,7 +239,7 @@ func TestIndex_replayWAL(t *testing.T) {
 		ix.put(entryN(2))
 		ix.del(keyN(2))
 		ix.touch(keyN(1), 12345)
-		ix.flush()
+		crash(t, ix)
 
 		again, err := openIndex(dir)
 		require.NoError(t, err)
@@ -293,7 +301,7 @@ func TestIndex_replayWAL(t *testing.T) {
 		ix.put(entryN(1))
 		ix.touch(keyN(1), 5)
 		ix.del(keyN(1))
-		ix.flush()
+		crash(t, ix)
 		again, err := openIndex(dir)
 		require.NoError(t, err)
 		defer again.closeClean()
@@ -327,6 +335,23 @@ func TestIndex_loadSnapshot(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, snapName), make([]byte, 32), 0o644))
 		ix := &index{m: map[ChunkKey]*Entry{}, dir: dir}
 		assert.ErrorContains(t, ix.loadSnapshot(), "bad snapshot")
+	})
+
+	t.Run("refuses an entry count that does not match the size", func(t *testing.T) {
+		for _, n := range []uint64{2, 1 << 63, math.MaxUint64} {
+			dir := t.TempDir()
+			ix, err := openIndex(dir)
+			require.NoError(t, err)
+			ix.put(entryN(1))
+			require.NoError(t, ix.closeClean())
+			data, err := os.ReadFile(filepath.Join(dir, snapName))
+			require.NoError(t, err)
+			binary.LittleEndian.PutUint64(data[4:], n)
+			binary.LittleEndian.PutUint32(data[len(data)-4:], crc32.Checksum(data[:len(data)-4], castagnoli))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, snapName), data, 0o600))
+			fresh := &index{m: map[ChunkKey]*Entry{}, dir: dir}
+			assert.ErrorContains(t, fresh.loadSnapshot(), "length mismatch")
+		}
 	})
 
 	t.Run("refuses a damaged snapshot", func(t *testing.T) {
@@ -532,7 +557,7 @@ func TestIndex_flush(t *testing.T) {
 
 	t.Run("an index without a log flushes nothing", func(t *testing.T) {
 		ix := &index{m: map[ChunkKey]*Entry{}}
-		assert.NotPanics(t, ix.flush)
+		assert.NoError(t, ix.flush())
 	})
 }
 

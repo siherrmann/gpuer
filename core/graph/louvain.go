@@ -1,6 +1,10 @@
 package graph
 
-import "math/rand"
+import (
+	"math/rand"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // Louvain runs multilevel modularity optimisation (resolution gamma) and returns the node->community labels of
 // every level, finest first. Labels are dense per level and nested: the level-l label of a node determines its
@@ -12,7 +16,7 @@ func Louvain(g *Graph, gamma float64, seed int64) [][]int32 {
 	// map from original node to node of the current aggregated graph
 	nodeOf := arrivalOrder(n)
 	var levels [][]int32
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	for lvl := 0; lvl < 12; lvl++ {
 		comm, moved := localMove(cur, loops, gamma, rng)
 		if !moved && lvl > 0 {
@@ -22,7 +26,7 @@ func Louvain(g *Graph, gamma float64, seed int64) [][]int32 {
 		remap := map[int32]int32{}
 		for _, c := range comm {
 			if _, ok := remap[c]; !ok {
-				remap[c] = int32(len(remap))
+				remap[c] = intconv.To[int32](len(remap))
 			}
 		}
 		for i := range comm {

@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Embedding / PLE / logit-gather kernels (quantization.metal's embedding
@@ -187,7 +188,7 @@ func embedRowKernel(table []byte, tok, dim int, qt backend.QuantType, dst []floa
 	switch qt {
 	case backend.QUANT_FP_8:
 		for i := range dst {
-			dst[i] = float32(int8(row[i])) / 127.0
+			dst[i] = float32(intconv.Wrap[int8](row[i])) / 127.0
 		}
 	default:
 		if be, _ := embedBlock(qt); be > 0 && dim%be != 0 {
@@ -255,7 +256,7 @@ func pleUpdateBatched(a *kargs) error {
 	}
 	batch := 1
 	if len(state) > 3 {
-		batch = int(int32(state[3]))
+		batch = int(intconv.Wrap[int32](state[3]))
 	}
 	if batch < 1 {
 		batch = 1

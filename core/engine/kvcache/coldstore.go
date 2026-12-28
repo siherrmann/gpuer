@@ -64,7 +64,7 @@ func NewColdStoreLazy(driver backend.GPUDriver, numLayers, numResident int, file
 		regions: make([][]byte, numLayers),
 		buffers: make([]backend.DevicePtr, numLayers),
 	}
-	f, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("cold store: create %s: %w", filePath, err)
 	}
@@ -106,7 +106,7 @@ func NewColdStoreLazy(driver backend.GPUDriver, numLayers, numResident int, file
 			cs.Close()
 			return nil, fmt.Errorf("cold store: mmap layer %d from file: %w", r.layer, merr)
 		}
-		buf, berr := nc.AllocNoCopy(unsafe.Pointer(&m[0]), r.mapped)
+		buf, berr := nc.AllocNoCopy(unsafe.Pointer(&m[0]), r.mapped) // #nosec G103 -- the device maps the memory of the file region in place
 		if berr != nil {
 			_ = syscall.Munmap(m)
 			cs.Close()
@@ -151,7 +151,7 @@ func NewColdStore(driver backend.GPUDriver, blobs [][]byte, numResident int, fil
 			return nil, fmt.Errorf("cold store: mmap %d B for layer %d: %w", mapped, i, err)
 		}
 		copy(region, blob)
-		buf, err := nc.AllocNoCopy(unsafe.Pointer(&region[0]), mapped)
+		buf, err := nc.AllocNoCopy(unsafe.Pointer(&region[0]), mapped) // #nosec G103 -- the device maps the memory of the file region in place
 		if err != nil {
 			_ = syscall.Munmap(region)
 			cs.Close()
@@ -166,7 +166,7 @@ func NewColdStore(driver backend.GPUDriver, blobs [][]byte, numResident int, fil
 // stageFile writes the layer blobs into the backing file and maps every
 // non-resident layer out of it.
 func (cs *ColdStore) stageFile(nc noCopyAllocator, blobs [][]byte, numResident int, filePath string) error {
-	f, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(filePath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return fmt.Errorf("cold store: create %s: %w", filePath, err)
 	}
@@ -200,7 +200,7 @@ func (cs *ColdStore) stageFile(nc noCopyAllocator, blobs [][]byte, numResident i
 		if err != nil {
 			return fmt.Errorf("cold store: mmap layer %d from file: %w", r.layer, err)
 		}
-		buf, err := nc.AllocNoCopy(unsafe.Pointer(&m[0]), r.mapped)
+		buf, err := nc.AllocNoCopy(unsafe.Pointer(&m[0]), r.mapped) // #nosec G103 -- the device maps the memory of the file region in place
 		if err != nil {
 			_ = syscall.Munmap(m)
 			return fmt.Errorf("cold store: wrap layer %d: %w", r.layer, err)

@@ -4,6 +4,8 @@ import (
 	"math"
 	"slices"
 	"sort"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Edge is a weighted untyped link.
@@ -145,7 +147,7 @@ func (g *Dyn) CSR() CSR32 {
 			c.To = append(c.To, e.To)
 			c.W = append(c.W, e.W)
 		}
-		c.Off[u+1] = int32(len(c.To))
+		c.Off[u+1] = intconv.To[int32](len(c.To))
 	}
 	return c
 }

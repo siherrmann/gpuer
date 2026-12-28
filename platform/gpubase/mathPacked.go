@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // packedOps (backend.MathEngine) for the CUDA / ROCm platforms: GemmBiasAct, ConvertF32ToF16, DisentangledAttentionPacked,
@@ -31,7 +32,7 @@ func (e *MathEngineBase) GemmBiasAct(ctx backend.DriverContext, a, w, bias, c ba
 	if rp, ok := e.Driver.(interface{ GEMMRowsPerBlock() int }); ok && rp.GEMMRowsPerBlock() >= 256 && k%32 == 0 {
 		if fn := e.getKernel(backend.KERNEL_PACKED_GEMM_F16_WMMA); fn != nil { // gfx12 matrix units
 			return e.Driver.LaunchKernel(fn, (n+127)/128, (m+127)/128, 1, 256, 1, 1, 0, ctx.Stream,
-				a, w, bias, c, int32(m), int32(k), int32(n), int32(act), hasBias)
+				a, w, bias, c, intconv.To[int32](m), intconv.To[int32](k), intconv.To[int32](n), int32(act), hasBias)
 		}
 	}
 	fn := e.getKernel(backend.KERNEL_PACKED_GEMM_F16)
@@ -39,7 +40,7 @@ func (e *MathEngineBase) GemmBiasAct(ctx backend.DriverContext, a, w, bias, c ba
 		return errors.New("packed_gemm_f16 kernel not loaded")
 	}
 	return e.Driver.LaunchKernel(fn, (n+63)/64, (m+63)/64, 1, 256, 1, 1, 0, ctx.Stream,
-		a, w, bias, c, int32(m), int32(k), int32(n), int32(act), hasBias)
+		a, w, bias, c, intconv.To[int32](m), intconv.To[int32](k), intconv.To[int32](n), int32(act), hasBias)
 }
 
 func b2i(b bool) int32 {
@@ -61,7 +62,7 @@ func (e *MathEngineBase) DisentangledAttentionPacked(ctx backend.DriverContext, 
 		if shm := ((16+32+94)*(headDim+4) + 16*lay.MaxLen + 16) * 4; shm <= budget {
 			return e.Driver.LaunchKernel(tiled, lay.NTiles, nHeads, 1, 256, 1, 1, shm, ctx.Stream,
 				q, k, v, posKey, posQuery, out, lay.Tiles, lay.TokStart, lay.TokLen,
-				int32(hidden), int32(headDim), int32(posEbdSize), int32(positionBuckets), int32(maxRelativePositions), int32(lay.MaxLen),
+				intconv.To[int32](hidden), intconv.To[int32](headDim), intconv.To[int32](posEbdSize), intconv.To[int32](positionBuckets), intconv.To[int32](maxRelativePositions), intconv.To[int32](lay.MaxLen),
 				scale, b2i(useC2P), b2i(useP2C))
 		}
 	}
@@ -77,8 +78,8 @@ func (e *MathEngineBase) DisentangledAttentionPacked(ctx backend.DriverContext, 
 		return fmt.Errorf("DisentangledAttentionPacked: sequence length %d needs %d bytes of shared memory", lay.MaxLen, shm)
 	}
 	return e.Driver.LaunchKernel(wave, (lay.T+3)/4, nHeads, 1, 128, 1, 1, shm, ctx.Stream,
-		q, k, v, posKey, posQuery, out, lay.TokStart, lay.TokLen, int32(lay.T),
-		int32(hidden), int32(headDim), int32(posEbdSize), int32(positionBuckets), int32(maxRelativePositions), int32(lay.MaxLen),
+		q, k, v, posKey, posQuery, out, lay.TokStart, lay.TokLen, intconv.To[int32](lay.T),
+		intconv.To[int32](hidden), int32(headDim), intconv.To[int32](posEbdSize), intconv.To[int32](positionBuckets), intconv.To[int32](maxRelativePositions), intconv.To[int32](lay.MaxLen),
 		scale, b2i(useC2P), b2i(useP2C))
 }
 
@@ -94,7 +95,7 @@ func (e *MathEngineBase) BiLSTMPacked(ctx backend.DriverContext, gx, hhT, out, w
 	// sequences per block: as many as fit 48 KB of shared memory (S * 6H floats), at most 8
 	S := max(1, min(49152/(6*H*4), 8))
 	return e.Driver.LaunchKernel(fn, (nSeq+S-1)/S, dirs, 1, 512, 1, 1, S*6*H*4, ctx.Stream,
-		gx, hhT, out, wordStart, wordLen, int32(nSeq), int32(H), int32(dirs*H), int32(S), int32(totalWords*4*H))
+		gx, hhT, out, wordStart, wordLen, intconv.To[int32](nSeq), intconv.To[int32](H), intconv.To[int32](dirs*H), int32(S), intconv.To[int32](totalWords*4*H))
 }
 
 func (e *MathEngineBase) SpanHiddenPacked(ctx backend.DriverContext, a, b, bias, out, wordEnd backend.DevicePtr, nWords, maxWidth, mid int) error {
@@ -102,7 +103,7 @@ func (e *MathEngineBase) SpanHiddenPacked(ctx backend.DriverContext, a, b, bias,
 	if fn == nil {
 		return errors.New("packed_span_hidden kernel not loaded")
 	}
-	return e.Driver.LaunchKernel(fn, nWords*maxWidth, 1, 1, 256, 1, 1, 0, ctx.Stream, a, b, bias, out, wordEnd, int32(maxWidth), int32(mid))
+	return e.Driver.LaunchKernel(fn, nWords*maxWidth, 1, 1, 256, 1, 1, 0, ctx.Stream, a, b, bias, out, wordEnd, intconv.To[int32](maxWidth), intconv.To[int32](mid))
 }
 
 func (e *MathEngineBase) RelBiasAttentionPacked(ctx backend.DriverContext, q, k, v, bias, out backend.DevicePtr, lay *backend.PackedLayout,
@@ -123,8 +124,8 @@ func (e *MathEngineBase) RelBiasAttentionPacked(ctx backend.DriverContext, q, k,
 		return fmt.Errorf("RelBiasAttentionPacked: sequence length %d needs %d bytes of shared memory", lay.MaxLen, shm)
 	}
 	return e.Driver.LaunchKernel(fn, (lay.T+3)/4, nHeads, 1, 128, 1, 1, shm, ctx.Stream,
-		q, k, v, bias, out, lay.TokStart, lay.TokLen, int32(lay.T),
-		int32(nHeads*headDim), int32(headDim), int32(nHeads), int32(maxDist), int32(lay.MaxLen), scale)
+		q, k, v, bias, out, lay.TokStart, lay.TokLen, intconv.To[int32](lay.T),
+		intconv.To[int32](nHeads*headDim), intconv.To[int32](headDim), intconv.To[int32](nHeads), intconv.To[int32](maxDist), intconv.To[int32](lay.MaxLen), scale)
 }
 
 func (e *MathEngineBase) SpanNMS(ctx backend.DriverContext, probs, wordStart, wordLen, work, outSel, outScore backend.DevicePtr,
@@ -137,7 +138,7 @@ func (e *MathEngineBase) SpanNMS(ctx backend.DriverContext, probs, wordStart, wo
 		return nil
 	}
 	return e.Driver.LaunchKernel(fn, nSeq, 1, 1, 256, 1, 1, 0, ctx.Stream,
-		probs, wordStart, wordLen, work, outSel, outScore, int32(maxWidth), int32(nLabels), int32(totalWords*maxWidth), threshold)
+		probs, wordStart, wordLen, work, outSel, outScore, intconv.To[int32](maxWidth), intconv.To[int32](nLabels), intconv.To[int32](totalWords*maxWidth), threshold)
 }
 
 func (e *MathEngineBase) ThresholdCompact(ctx backend.DriverContext, vals, outIdx, outVal, count backend.DevicePtr, n int, threshold float32) error {
@@ -145,7 +146,7 @@ func (e *MathEngineBase) ThresholdCompact(ctx backend.DriverContext, vals, outId
 	if fn == nil {
 		return errors.New("packed_threshold_compact kernel not loaded")
 	}
-	return e.Driver.LaunchKernel(fn, 1, 1, 1, 1024, 1, 1, 0, ctx.Stream, vals, outIdx, outVal, count, int32(n), threshold)
+	return e.Driver.LaunchKernel(fn, 1, 1, 1, 1024, 1, 1, 0, ctx.Stream, vals, outIdx, outVal, count, intconv.To[int32](n), threshold)
 }
 
 // NativeQuantMatMul (backend.NativeQuantSupport): the fused dequantise+GEMV kernels of QuantizedMatMul exist for the block formats

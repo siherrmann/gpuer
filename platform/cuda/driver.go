@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 type CudaDevicePtr struct {
@@ -26,7 +27,7 @@ func (p CudaDevicePtr) Size() int64 {
 
 func (p CudaDevicePtr) Offset(offset int64, size int64) backend.DevicePtr {
 	return CudaDevicePtr{
-		addr: p.addr + uintptr(offset),
+		addr: p.addr + intconv.To[uintptr](offset),
 		size: size,
 	}
 }
@@ -133,7 +134,7 @@ func (d *Driver) ensureCurrent() func() {
 func (d *Driver) Alloc(size int64) (backend.DevicePtr, error) {
 	defer d.ensureCurrent()()
 	var ptr uintptr
-	if res := CuMemAlloc(&ptr, uintptr(size)); res != 0 {
+	if res := CuMemAlloc(&ptr, intconv.To[uintptr](size)); res != 0 {
 		return nil, fmt.Errorf("CuMemAlloc failed: code %d", res)
 	}
 	return CudaDevicePtr{addr: ptr, size: size}, nil
@@ -157,7 +158,7 @@ func (d *Driver) MemcpyH2D(dst backend.DevicePtr, src []byte) error {
 		return nil
 	}
 	defer d.ensureCurrent()()
-	res := CuMemcpyH2D(dst.Uintptr(), unsafe.Pointer(&src[0]), uintptr(len(src)))
+	res := CuMemcpyH2D(dst.Uintptr(), unsafe.Pointer(&src[0]), uintptr(len(src))) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(src)
 	if res != 0 {
 		return fmt.Errorf("CuMemcpyH2D failed: code %d", res)
@@ -178,7 +179,7 @@ func (d *Driver) MemcpyH2DAsync(dst backend.DevicePtr, src []byte, stream backen
 	pinner.Pin(&src[0])
 	defer pinner.Unpin()
 
-	res := CuMemcpyH2DAsync(dst.Uintptr(), unsafe.Pointer(&src[0]), uintptr(len(src)), sh)
+	res := CuMemcpyH2DAsync(dst.Uintptr(), unsafe.Pointer(&src[0]), uintptr(len(src)), sh) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(src)
 	if res != 0 {
 		return fmt.Errorf("CuMemcpyH2DAsync failed: code %d", res)
@@ -195,7 +196,7 @@ func (d *Driver) MemcpyD2HDirect(dst []byte, src backend.DevicePtr) error {
 		return nil
 	}
 	defer d.ensureCurrent()()
-	res := CuMemcpyD2H(unsafe.Pointer(&dst[0]), src.Uintptr(), uintptr(len(dst)))
+	res := CuMemcpyD2H(unsafe.Pointer(&dst[0]), src.Uintptr(), uintptr(len(dst))) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(dst)
 	if res != 0 {
 		return fmt.Errorf("CuMemcpyD2H failed: code %d", res)
@@ -216,7 +217,7 @@ func (d *Driver) MemcpyD2HAsync(dst []byte, src backend.DevicePtr, stream backen
 	pinner.Pin(&dst[0])
 	defer pinner.Unpin()
 
-	res := CuMemcpyD2HAsync(unsafe.Pointer(&dst[0]), src.Uintptr(), uintptr(len(dst)), sh)
+	res := CuMemcpyD2HAsync(unsafe.Pointer(&dst[0]), src.Uintptr(), uintptr(len(dst)), sh) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(dst)
 	if res != 0 {
 		return fmt.Errorf("CuMemcpyD2HAsync failed: code %d", res)
@@ -229,7 +230,7 @@ func (d *Driver) MemcpyD2D(dst backend.DevicePtr, dstOffset int64, src backend.D
 		return nil
 	}
 	defer d.ensureCurrent()()
-	if res := CuMemcpyDtoD(dst.Uintptr()+uintptr(dstOffset), src.Uintptr()+uintptr(srcOffset), uintptr(size)); res != 0 {
+	if res := CuMemcpyDtoD(dst.Uintptr()+intconv.To[uintptr](dstOffset), src.Uintptr()+intconv.To[uintptr](srcOffset), intconv.To[uintptr](size)); res != 0 {
 		return fmt.Errorf("CuMemcpyDtoD failed: code %d", res)
 	}
 	return nil
@@ -244,7 +245,7 @@ func (d *Driver) MemcpyD2DAsync(dst backend.DevicePtr, dstOffset int64, src back
 	if stream != nil {
 		sh = stream.Handle()
 	}
-	if res := CuMemcpyDtoDAsync(dst.Uintptr()+uintptr(dstOffset), src.Uintptr()+uintptr(srcOffset), uintptr(size), sh); res != 0 {
+	if res := CuMemcpyDtoDAsync(dst.Uintptr()+intconv.To[uintptr](dstOffset), src.Uintptr()+intconv.To[uintptr](srcOffset), intconv.To[uintptr](size), sh); res != 0 {
 		return fmt.Errorf("CuMemcpyDtoDAsync failed: code %d", res)
 	}
 	return nil
@@ -304,7 +305,7 @@ func (d *Driver) LoadModule(data []byte) (backend.Module, error) {
 	}
 	defer d.ensureCurrent()()
 	var handle uintptr
-	res := CuModuleLoadData(&handle, unsafe.Pointer(&data[0]))
+	res := CuModuleLoadData(&handle, unsafe.Pointer(&data[0])) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(data)
 	if res != 0 {
 		return nil, fmt.Errorf("CuModuleLoadData failed: code %d", res)
@@ -340,28 +341,28 @@ func (d *Driver) LaunchKernel(fn backend.Function, gridX, gridY, gridZ int, bloc
 		switch val := arg.(type) {
 		case backend.DevicePtr:
 			argValues[i] = uint64(val.Uintptr())
-			argPtrs[i] = unsafe.Pointer(&argValues[i])
+			argPtrs[i] = unsafe.Pointer(&argValues[i]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case float32:
 			argValues[i] = uint64(math.Float32bits(val))
-			argPtrs[i] = unsafe.Pointer(&argValues[i])
+			argPtrs[i] = unsafe.Pointer(&argValues[i]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case int32:
-			argValues[i] = uint64(uint32(val))
-			argPtrs[i] = unsafe.Pointer(&argValues[i])
+			argValues[i] = uint64(intconv.Wrap[uint32](val))
+			argPtrs[i] = unsafe.Pointer(&argValues[i]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case uint32:
 			argValues[i] = uint64(val)
-			argPtrs[i] = unsafe.Pointer(&argValues[i])
+			argPtrs[i] = unsafe.Pointer(&argValues[i]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case uint64:
 			argValues[i] = val
-			argPtrs[i] = unsafe.Pointer(&argValues[i])
+			argPtrs[i] = unsafe.Pointer(&argValues[i]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case int64:
-			argValues[i] = uint64(val)
-			argPtrs[i] = unsafe.Pointer(&argValues[i])
+			argValues[i] = intconv.Wrap[uint64](val)
+			argPtrs[i] = unsafe.Pointer(&argValues[i]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case int:
-			argValues[i] = uint64(uint32(val))
-			argPtrs[i] = unsafe.Pointer(&argValues[i])
+			argValues[i] = uint64(intconv.Wrap[uint32](val))
+			argPtrs[i] = unsafe.Pointer(&argValues[i]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case [4]int32:
 			argVec4[i] = val
-			argPtrs[i] = unsafe.Pointer(&argVec4[i])
+			argPtrs[i] = unsafe.Pointer(&argVec4[i]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		default:
 			return fmt.Errorf("unsupported kernel argument type: %T", arg)
 		}
@@ -378,9 +379,9 @@ func (d *Driver) LaunchKernel(fn backend.Function, gridX, gridY, gridZ int, bloc
 	}
 
 	if res := CuLaunchKernel(fn.Handle(),
-		uint32(gridX), uint32(gridY), uint32(gridZ),
-		uint32(blockX), uint32(blockY), uint32(blockZ),
-		uint32(sharedMemBytes), sh,
+		intconv.To[uint32](gridX), intconv.To[uint32](gridY), intconv.To[uint32](gridZ),
+		intconv.To[uint32](blockX), intconv.To[uint32](blockY), intconv.To[uint32](blockZ),
+		intconv.To[uint32](sharedMemBytes), sh,
 		kernelParams, nil); res != 0 {
 		return fmt.Errorf("CuLaunchKernel failed: code %d", res)
 	}

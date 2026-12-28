@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/graph"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // SpectralEmbed returns k (<=8) smooth low-frequency coordinates per node (n x k, row major): subspace iteration
@@ -32,7 +33,7 @@ func SpectralEmbed(g *graph.Graph, k, iters int, seed int64) []float32 {
 	for u := range triv {
 		triv[u] /= tn
 	}
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	X := make([][]float64, k)
 	for c := range X {
 		X[c] = make([]float64, n)
@@ -68,7 +69,7 @@ func SpectralEmbed(g *graph.Graph, k, iters int, seed int64) []float32 {
 			x := X[c]
 			graph.Par(n, func(lo, hi int) {
 				for u := lo; u < hi; u++ {
-					to, w := g.Row(int32(u))
+					to, w := g.Row(intconv.To[int32](u))
 					var s float64
 					for i, v := range to {
 						s += float64(w[i]) * x[v] / math.Sqrt(deg[u]*deg[v])

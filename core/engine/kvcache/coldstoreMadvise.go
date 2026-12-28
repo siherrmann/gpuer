@@ -5,6 +5,8 @@ package kvcache
 import (
 	"syscall"
 	"unsafe"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // madviseWillNeed asks the kernel to read a mapped range in, so the first
@@ -17,8 +19,8 @@ func madviseWillNeed(b []byte) error {
 	if len(b) == 0 {
 		return nil
 	}
-	addr := uintptr(unsafe.Pointer(&b[0]))
-	start := addr &^ (uintptr(pageSize) - 1)
+	addr := uintptr(unsafe.Pointer(&b[0])) // #nosec G103 -- the address of host memory for a call that takes one
+	start := addr &^ (intconv.Wrap[uintptr](pageSize) - 1)
 	_, _, errno := syscall.Syscall(syscall.SYS_MADVISE, start, addr-start+uintptr(len(b)), uintptr(syscall.MADV_WILLNEED))
 	if errno != 0 {
 		return errno

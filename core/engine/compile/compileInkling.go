@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileInkling.go: CompileProgram's Inkling 2 opcodes -- program.OP_INKLING_DEPTH_MIX, program.OP_INKLING_ROW_CLIP,
@@ -14,7 +15,7 @@ import (
 // compileInklingDepthMix lowers OP_INKLING_DEPTH_MIX to one threadgroup per row.
 func compileInklingDepthMix(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	rows, hidden, nBank, nQuery := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK), op.Flags
+	rows, hidden, nBank, nQuery := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK), op.Flags
 	bankStride, outStride := program.Join64(op.Pad[0], op.Pad[1]), program.Join64(op.Pad[2], op.Pad[3])
 	if nQuery < 1 || nQuery > 4 || nBank > 7 || rows < 1 || hidden < 1 {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_INKLING_DEPTH_MIX at index %d has unsupported geometry (rows=%d hidden=%d bank=%d queries=%d)", i, rows, hidden, nBank, nQuery)
@@ -22,17 +23,17 @@ func compileInklingDepthMix(ops []program.VMMicroOp, i int, bufs PlannedBuffers,
 	if bankStride > 0xFFFFFFFF || outStride > 0xFFFFFFFF {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_INKLING_DEPTH_MIX at index %d: strides exceed 32 bits", i)
 	}
-	rowElems := int32(rows * hidden)
+	rowElems := intconv.Wrap[int32](rows * hidden)
 	bank := actF(bufs, op.AuxOffset, rowElems)
 	if nBank > 0 {
-		bank = actF(bufs, op.InAOffset, int32(uint64(nBank-1)*bankStride)+rowElems)
+		bank = actF(bufs, op.InAOffset, intconv.To[int32](uint64(nBank-1)*bankStride)+rowElems)
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_INKLING_DEPTH_MIX,
 		grid:   [3]uint32{rows, 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			bank, actF(bufs, op.AuxOffset, rowElems), wByte(bufs, op.InBOffset, nQuery*hidden*4),
-			actF(bufs, op.OutOffset, int32(uint64(nQuery-1)*outStride)+rowElems),
+			actF(bufs, op.OutOffset, intconv.To[int32](uint64(nQuery-1)*outStride)+rowElems),
 		},
 		constOffsets: []int64{
 			pool.add(rows), pool.add(hidden), pool.add(nBank), pool.add(nQuery), pool.add(uint32(bankStride)), pool.add(uint32(outStride)), pool.add(op.ScalarParam1),
@@ -44,7 +45,7 @@ func compileInklingDepthMix(ops []program.VMMicroOp, i int, bufs PlannedBuffers,
 // compileInklingRowClip lowers OP_INKLING_ROW_CLIP to one 32-lane group per row.
 func compileInklingRowClip(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	rows, width, heads, flags := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK), op.Flags
+	rows, width, heads, flags := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK), op.Flags
 	if heads < 1 {
 		heads = 1
 	}
@@ -54,7 +55,7 @@ func compileInklingRowClip(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 	if flags&program.INKLING_CLIP_TAU != 0 && bufs.SeqPos == nil {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_INKLING_ROW_CLIP at index %d scales by position but PlannedBuffers.SeqPos is nil", i)
 	}
-	elems := int32(rows * width)
+	elems := intconv.Wrap[int32](rows * width)
 	in := actF(bufs, op.InAOffset, elems)
 	scale := in
 	if flags&program.INKLING_CLIP_SCALE != 0 {
@@ -81,7 +82,7 @@ func compileInklingRowClip(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 // (inkling_conv_history_kernel, which carries the last K-1 real inputs of every channel).
 func compileInklingShortConv(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	numRows, channels, kernel := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK)
+	numRows, channels, kernel := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK)
 	rowsPerSeq := uint32(op.ScalarParam1)
 	if rowsPerSeq == 0 {
 		rowsPerSeq = 1
@@ -109,18 +110,18 @@ func compileInklingShortConv(ops []program.VMMicroOp, i int, bufs PlannedBuffers
 		batchB = 1
 	}
 	historyBuf := deltaHistF(histPool, op.AuxOffset, int64(batchB)*int64(channels)*int64(kernel-1))
-	x := actF(bufs, op.InAOffset, int32(totalElems))
+	x := actF(bufs, op.InAOffset, intconv.To[int32](totalElems))
 	taps := x
 	if heads > 0 {
-		taps = actF(bufs, op.IndexOffset, int32(numRows*heads*kernel))
+		taps = actF(bufs, op.IndexOffset, intconv.Wrap[int32](numRows*heads*kernel))
 	}
 	const convTG = 256
-	groups := (uint32(totalElems) + convTG - 1) / convTG
+	groups := (intconv.To[uint32](totalElems) + convTG - 1) / convTG
 	compute := plannedCmd{
 		kernel: backend.KERNEL_INKLING_SHORT_CONV,
 		grid:   [3]uint32{groups, 1, 1}, tg: [3]uint32{convTG, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			x, wByte(bufs, op.InBOffset, channels*kernel*4), historyBuf, taps, actF(bufs, op.OutOffset, int32(totalElems)), bufs.SeqPos,
+			x, wByte(bufs, op.InBOffset, channels*kernel*4), historyBuf, taps, actF(bufs, op.OutOffset, intconv.To[int32](totalElems)), bufs.SeqPos,
 		},
 		constOffsets: []int64{
 			pool.add(numRows), pool.add(channels), pool.add(kernel), pool.add(rowsPerSeq), pool.add(heads), pool.add(op.ScalarParam2),
@@ -143,11 +144,11 @@ func compileInklingShortConv(ops []program.VMMicroOp, i int, bufs PlannedBuffers
 // compileInklingLoopPrep lowers OP_INKLING_LOOP_PREP to one threadgroup per row.
 func compileInklingLoopPrep(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	rows, hidden := uint32(op.DimM), uint32(op.DimN)
+	rows, hidden := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN)
 	if rows < 1 || hidden < 1 {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_INKLING_LOOP_PREP at index %d has unsupported geometry (rows=%d hidden=%d)", i, rows, hidden)
 	}
-	elems := int32(rows * hidden)
+	elems := intconv.Wrap[int32](rows * hidden)
 	return []plannedCmd{{
 		kernel: backend.KERNEL_INKLING_LOOP_PREP,
 		grid:   [3]uint32{rows, 1, 1}, tg: [3]uint32{256, 1, 1},
@@ -162,7 +163,7 @@ func compileInklingLoopPrep(ops []program.VMMicroOp, i int, bufs PlannedBuffers,
 // compileInklingLoopMix lowers OP_INKLING_LOOP_MIX to a 1D elementwise launch.
 func compileInklingLoopMix(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	n := uint32(op.DimM)
+	n := intconv.Wrap[uint32](op.DimM)
 	if n < 1 {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_INKLING_LOOP_MIX at index %d has no elements", i)
 	}
@@ -170,8 +171,8 @@ func compileInklingLoopMix(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 		kernel: backend.KERNEL_INKLING_LOOP_MIX,
 		grid:   [3]uint32{(n + 255) / 256, 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(n)), actF(bufs, op.AuxOffset, int32(n)), actF(bufs, op.InBOffset, int32(n)),
-			actF(bufs, op.IndexOffset, int32(n)), actF(bufs, op.OutOffset, int32(n)),
+			actF(bufs, op.InAOffset, intconv.Wrap[int32](n)), actF(bufs, op.AuxOffset, intconv.Wrap[int32](n)), actF(bufs, op.InBOffset, intconv.Wrap[int32](n)),
+			actF(bufs, op.IndexOffset, intconv.Wrap[int32](n)), actF(bufs, op.OutOffset, intconv.Wrap[int32](n)),
 		},
 		constOffsets: []int64{pool.add(n)},
 		barrierAfter: true,

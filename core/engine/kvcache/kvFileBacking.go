@@ -80,7 +80,7 @@ func NewKVFileBacking(driver backend.GPUDriver, path string, bytes int64) (*KVFi
 		}
 	}
 
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("kv file backing: create %s: %w", path, err)
 	}

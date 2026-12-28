@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 func (e *MathEngineBase) tableKernel(name string) (backend.Function, error) {
@@ -23,7 +24,7 @@ func (e *MathEngineBase) FirstInSet(ctx backend.DriverContext, topI, set, out ba
 	if err != nil {
 		return err
 	}
-	return e.dispatch1D(ctx, fn, rows, topI, set, out, int32(k), int32(width), int32(rows))
+	return e.dispatch1D(ctx, fn, rows, topI, set, out, intconv.To[int32](k), intconv.To[int32](width), intconv.To[int32](rows))
 }
 
 // SinCosTable: one thread per (row, frequency).
@@ -35,7 +36,7 @@ func (e *MathEngineBase) SinCosTable(ctx backend.DriverContext, out, pos, freqs 
 	if err != nil {
 		return err
 	}
-	return e.dispatch1D(ctx, fn, rows*half, out, pos, freqs, int32(rows), int32(half), int32(layout), base, denom)
+	return e.dispatch1D(ctx, fn, rows*half, out, pos, freqs, intconv.To[int32](rows), intconv.To[int32](half), int32(layout), base, denom)
 }
 
 func (e *MathEngineBase) HannWindow(ctx backend.DriverContext, out backend.DevicePtr, n int, denom float32) error {
@@ -46,7 +47,7 @@ func (e *MathEngineBase) HannWindow(ctx backend.DriverContext, out backend.Devic
 	if err != nil {
 		return err
 	}
-	return e.dispatch1D(ctx, fn, n, out, int32(n), denom)
+	return e.dispatch1D(ctx, fn, n, out, intconv.To[int32](n), denom)
 }
 
 func (e *MathEngineBase) DftBasis(ctx backend.DriverContext, win, cosB, sinB backend.DevicePtr, bins, frameLen, fft int) error {
@@ -57,7 +58,7 @@ func (e *MathEngineBase) DftBasis(ctx backend.DriverContext, win, cosB, sinB bac
 	if err != nil {
 		return err
 	}
-	return e.dispatch1D(ctx, fn, bins*frameLen, win, cosB, sinB, int32(bins), int32(frameLen), int32(fft))
+	return e.dispatch1D(ctx, fn, bins*frameLen, win, cosB, sinB, intconv.To[int32](bins), intconv.To[int32](frameLen), intconv.To[int32](fft))
 }
 
 func (e *MathEngineBase) MelFilterBank(ctx backend.DriverContext, out backend.DevicePtr, bins, mels int, fmin, fmax float32, sampleRate int) error {
@@ -68,5 +69,5 @@ func (e *MathEngineBase) MelFilterBank(ctx backend.DriverContext, out backend.De
 	if err != nil {
 		return err
 	}
-	return e.dispatch1D(ctx, fn, bins*mels, out, int32(bins), int32(mels), fmin, fmax, int32(sampleRate))
+	return e.dispatch1D(ctx, fn, bins*mels, out, intconv.To[int32](bins), intconv.To[int32](mels), fmin, fmax, intconv.To[int32](sampleRate))
 }

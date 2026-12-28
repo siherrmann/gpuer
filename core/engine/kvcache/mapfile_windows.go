@@ -7,6 +7,8 @@ import (
 	"os"
 	"syscall"
 	"unsafe"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 var (
@@ -32,14 +34,14 @@ func newFileMapping(f *os.File) (*fileMapping, error) {
 // the function that unmaps them again.
 func (m *fileMapping) view(off, size int64) ([]byte, func(), error) {
 	const fileMapRead = 0x04
-	addr, _, err := procMapViewOfFile.Call(uintptr(m.h), fileMapRead, uintptr(off>>32), uintptr(off&0xFFFFFFFF), uintptr(size))
+	addr, _, err := procMapViewOfFile.Call(uintptr(m.h), fileMapRead, intconv.To[uintptr](off>>32), intconv.To[uintptr](off&0xFFFFFFFF), intconv.To[uintptr](size))
 	if addr == 0 {
 		return nil, nil, fmt.Errorf("MapViewOfFile: %w", err)
 	}
 	// addr is an OS-owned mapped view address (not Go heap); reinterpret the
 	// uintptr bits as a pointer without the vet-flagged direct conversion.
-	b := unsafe.Slice(*(**byte)(unsafe.Pointer(&addr)), int(size))
-	return b, func() { procUnmapView.Call(addr) }, nil
+	b := unsafe.Slice(*(**byte)(unsafe.Pointer(&addr)), int(size)) // #nosec G103 -- addr is the address of the mapping, which has size bytes
+	return b, func() { _, _, _ = procUnmapView.Call(addr) }, nil
 }
 
 func (m *fileMapping) close() { _ = syscall.CloseHandle(m.h) }

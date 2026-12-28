@@ -78,7 +78,7 @@ func TestStore_path(t *testing.T) {
 	t.Run("is a path inside the store directory", func(t *testing.T) {
 		st := openMem(t, NewMemFS(), nil)
 		assert.Equal(t, join("/s", "runs", "x"), st.path("runs", "x"))
-		assert.Equal(t, "/s", st.path())
+		assert.Equal(t, join("/s"), st.path())
 	})
 }
 

@@ -24,11 +24,11 @@ func byteRec(size func(v int32) int) func(v int32) []byte {
 	}
 }
 
-// writeTriples writes 10 nodes of 3 bytes each over pages of 4 records.
+// writeTriples writes 10 nodes of 3 bytes each over pages of 4 records. The pages are 4 KiB: an unbuffered read takes whole sectors.
 func writeTriples(t *testing.T) (path string, pageBytes int) {
 	t.Helper()
 	path = filepath.Join(t.TempDir(), "f")
-	pageBytes = 256
+	pageBytes = 4096
 	l := PackOrder(ArrivalOrder(10), nil, 4)
 	require.NoError(t, WriteFile(path, l, pageBytes, 16, byteRec(func(int32) int { return 3 })))
 	return

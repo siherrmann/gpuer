@@ -3,9 +3,10 @@ package math
 import (
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 const (
@@ -42,7 +43,7 @@ func f32N(a *kargs, i, n int) []float32 {
 		a.fail(fmt.Errorf("kernel %s: buffer %d holds %d floats, need %d", a.kc.Name, i, len(b)/4, n))
 		return nil
 	}
-	return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), n)
+	return membytes.As[float32](b)[:n]
 }
 
 // f32Opt is f32N but returns nil, without failing a, when argument i is
@@ -322,7 +323,7 @@ func expNegBlock(e, x []float32) {
 		v -= fn * c2
 		z := v * v
 		y := ((((((1.9875691500e-4*v+1.3981999507e-3)*v+8.3334519073e-3)*v+4.1665795894e-2)*v+1.6666665459e-1)*v+5.0000001201e-1)*z + v + 1)
-		e[i] = y * math.Float32frombits(uint32(n+127)<<23)
+		e[i] = y * math.Float32frombits(intconv.Wrap[uint32](n+127)<<23)
 	}
 }
 

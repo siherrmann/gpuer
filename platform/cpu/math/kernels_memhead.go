@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // The CPU platform's memory-head ops (backend.MemHeadOps): the Go twins of memhead_scatter_kernel, memhead_dict_add_kernel and memhead_mix_kernel in
@@ -20,18 +21,18 @@ func init() {
 var _ backend.MemHeadOps = (*MathEngine)(nil)
 
 func (e *MathEngine) MemHeadScatter(ctx backend.DriverContext, scores, tok, wt, R, Ze backend.DevicePtr, m, n, vocab int, kb float32) error {
-	return e.DispatchKernel(ctx, backend.KERNEL_MEMHEAD_SCATTER, [3]uint32{uint32((n + 255) / 256), uint32(m), 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{scores, tok, wt, R, Ze}, []any{int32(m), int32(n), int32(vocab), kb})
+	return e.DispatchKernel(ctx, backend.KERNEL_MEMHEAD_SCATTER, [3]uint32{intconv.To[uint32]((n + 255) / 256), intconv.To[uint32](m), 1}, [3]uint32{256, 1, 1},
+		[]backend.DevicePtr{scores, tok, wt, R, Ze}, []any{intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](vocab), kb})
 }
 
 func (e *MathEngine) MemHeadDictAdd(ctx backend.DriverContext, S, phi, didx backend.DevicePtr, sign float32, n, dp int) error {
-	return e.DispatchKernel(ctx, backend.KERNEL_MEMHEAD_DICT_ADD, [3]uint32{uint32((dp + 255) / 256), uint32(n), 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{S, phi, didx}, []any{sign, int32(n), int32(dp)})
+	return e.DispatchKernel(ctx, backend.KERNEL_MEMHEAD_DICT_ADD, [3]uint32{intconv.To[uint32]((dp + 255) / 256), intconv.To[uint32](n), 1}, [3]uint32{256, 1, 1},
+		[]backend.DevicePtr{S, phi, didx}, []any{sign, intconv.To[int32](n), intconv.To[int32](dp)})
 }
 
 func (e *MathEngine) MemHeadMix(ctx backend.DriverContext, logits, R, Ze, N, dictIdx, params, stats backend.DevicePtr, m, vocab, dictCap int) error {
-	return e.DispatchKernel(ctx, backend.KERNEL_MEMHEAD_MIX, [3]uint32{uint32(m), 1, 1}, [3]uint32{512, 1, 1},
-		[]backend.DevicePtr{logits, R, Ze, N, dictIdx, params, stats}, []any{int32(m), int32(vocab), int32(dictCap)})
+	return e.DispatchKernel(ctx, backend.KERNEL_MEMHEAD_MIX, [3]uint32{intconv.To[uint32](m), 1, 1}, [3]uint32{512, 1, 1},
+		[]backend.DevicePtr{logits, R, Ze, N, dictIdx, params, stats}, []any{intconv.To[int32](m), intconv.To[int32](vocab), intconv.To[int32](dictCap)})
 }
 
 func memheadScatter(a *kargs) error {

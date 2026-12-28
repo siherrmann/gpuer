@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // Device is the memory side of a GPU the field needs; backend.GPUDriver satisfies it.
@@ -130,7 +131,7 @@ func (f *Field) Close() error {
 
 // initialWeights are the reproducible starting weights: table uniform in ±1e-4, layer weights He-normal, biases 0.
 func (f *Field) initialWeights() Weights {
-	rng := rand.New(rand.NewSource(f.cfg.Seed))
+	rng := rand.New(rand.NewSource(f.cfg.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	w := Weights{Table: make([]float32, f.cfg.tableRows()*f.cfg.Features)}
 	for i := range w.Table {
 		w.Table[i] = (rng.Float32()*2 - 1) * 1e-4
@@ -196,7 +197,7 @@ func (f *Field) upload(p backend.DevicePtr, v []float32) error {
 	if err := f.dev.SynchronizeDevice(); err != nil {
 		return err
 	}
-	if err := f.dev.MemcpyH2D(p, unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), len(v)*4)); err != nil {
+	if err := f.dev.MemcpyH2D(p, membytes.Of(v)); err != nil {
 		return fmt.Errorf("uploading %d floats: %w", len(v), err)
 	}
 	return nil
@@ -204,7 +205,7 @@ func (f *Field) upload(p backend.DevicePtr, v []float32) error {
 
 // download copies len(dst) floats from the start of p.
 func (f *Field) download(dst []float32, p backend.DevicePtr) error {
-	if err := f.dev.MemcpyD2H(unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4), p); err != nil {
+	if err := f.dev.MemcpyD2H(membytes.Of(dst), p); err != nil {
 		return fmt.Errorf("downloading %d floats: %w", len(dst), err)
 	}
 	return nil
@@ -218,7 +219,7 @@ type runner struct {
 
 // run launches kernel on grid with block threads in x.
 func (r runner) run(kernel string, grid [3]uint32, block int, bufs []backend.DevicePtr, args ...any) error {
-	if err := r.disp.DispatchKernel(backend.DriverContext{}, kernel, grid, [3]uint32{uint32(block), 1, 1}, bufs, args); err != nil {
+	if err := r.disp.DispatchKernel(backend.DriverContext{}, kernel, grid, [3]uint32{intconv.To[uint32](block), 1, 1}, bufs, args); err != nil {
 		return fmt.Errorf("%s: %w", kernel, err)
 	}
 	return nil
@@ -231,7 +232,7 @@ func (r runner) run1(kernel string, n int, bufs []backend.DevicePtr, args ...any
 
 // fill sets n floats of p to v.
 func (r runner) fill(p backend.DevicePtr, n int, v float32) error {
-	return r.run1(backend.KERNEL_FILL, n, []backend.DevicePtr{p}, int32(n), v)
+	return r.run1(backend.KERNEL_FILL, n, []backend.DevicePtr{p}, intconv.To[int32](n), v)
 }
 
 // gemm launches one bf16 GEMM C[M,N] (+)= op(A) . op(B) with ksplit partials of kslice each at C + s*M*N.
@@ -241,6 +242,6 @@ func (r runner) gemm(kernel string, a, b, c backend.DevicePtr, m, n, k, lda, ldb
 	if accumulate {
 		acc = 1
 	}
-	return r.run(kernel, [3]uint32{uint32(tiles), uint32(ksplit), 1}, r.threads, []backend.DevicePtr{a, b, c},
-		int32(m), int32(n), int32(k), int32(lda), int32(ldb), int32(ldc), acc, uint64(0), uint64(0), uint64(0), int32(1), int32(ksplit), int32(kslice), uint64(m*n))
+	return r.run(kernel, [3]uint32{intconv.To[uint32](tiles), intconv.To[uint32](ksplit), 1}, r.threads, []backend.DevicePtr{a, b, c},
+		intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](k), intconv.To[int32](lda), intconv.To[int32](ldb), intconv.To[int32](ldc), acc, uint64(0), uint64(0), uint64(0), int32(1), intconv.To[int32](ksplit), intconv.To[int32](kslice), intconv.To[uint64](m*n))
 }

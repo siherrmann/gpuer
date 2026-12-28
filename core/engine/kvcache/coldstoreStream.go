@@ -114,7 +114,7 @@ func newLayerFilePersistent(path, persistKey string, numLayers, numResident int,
 		// writes its sidecar again.
 		_ = os.Remove(path + ".meta")
 	}
-	f, err := os.OpenFile(path, flags, 0o600)
+	f, err := os.OpenFile(path, flags, 0o600) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("cold store: create %s: %w", path, err)
 	}
@@ -134,7 +134,7 @@ func newLayerFilePersistent(path, persistKey string, numLayers, numResident int,
 		}
 	}
 	for i := 0; i < readerThreads; i++ {
-		rf, oerr := os.Open(path)
+		rf, oerr := os.Open(path) // #nosec G304 -- the caller names the file
 		if oerr != nil {
 			break
 		}

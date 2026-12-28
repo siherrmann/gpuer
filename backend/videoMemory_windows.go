@@ -3,8 +3,11 @@
 package backend
 
 import (
+	"math"
 	"syscall"
 	"unsafe"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // procCreateDXGIFactory1 is the entry point of DXGI, the graphics infrastructure of Windows.
@@ -31,8 +34,8 @@ type comObject struct{ methods *[32]uintptr }
 
 // call invokes a method. ok is false for a failure code.
 func (o *comObject) call(method int, args ...uintptr) (ok bool) {
-	res, _, _ := syscall.SyscallN(o.methods[method], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
-	return int32(res) >= 0
+	res, _, _ := syscall.SyscallN(o.methods[method], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...) // #nosec G103 -- the system call takes the address of the value
+	return intconv.Wrap[int32](res) >= 0
 }
 
 // dxgiAdapterDesc1 is DXGI_ADAPTER_DESC1.
@@ -65,13 +68,13 @@ func videoMemoryBudget(total int64) (budget int64, ok bool) {
 		return 0, false
 	}
 	var factory *comObject
-	if res, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidDXGIFactory1)), uintptr(unsafe.Pointer(&factory))); int32(res) < 0 {
+	if res, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidDXGIFactory1)), uintptr(unsafe.Pointer(&factory))); intconv.Wrap[int32](res) < 0 { // #nosec G103 -- the system call takes the address of the value
 		return 0, false
 	}
 	defer factory.call(comRelease)
 	for i := uintptr(0); ; i++ {
 		var adapter *comObject
-		if !factory.call(factoryEnumAdapters1, i, uintptr(unsafe.Pointer(&adapter))) {
+		if !factory.call(factoryEnumAdapters1, i, uintptr(unsafe.Pointer(&adapter))) { // #nosec G103 -- the system call takes the address of the value
 			return 0, false
 		}
 		budget, ok = adapterBudget(adapter, total)
@@ -85,20 +88,20 @@ func videoMemoryBudget(total int64) (budget int64, ok bool) {
 // adapterBudget is videoMemoryBudget for one adapter. ok is false if it is another card.
 func adapterBudget(adapter *comObject, total int64) (budget int64, ok bool) {
 	var desc dxgiAdapterDesc1
-	if !adapter.call(adapterGetDesc1, uintptr(unsafe.Pointer(&desc))) {
+	if !adapter.call(adapterGetDesc1, uintptr(unsafe.Pointer(&desc))) { // #nosec G103 -- the system call takes the address of the value
 		return 0, false
 	}
-	if d := int64(desc.dedicatedVideo) - total; d > total/20 || -d > total/20 { // both sizes leave out a little reserved memory, not the same
+	if d := intconv.To[int64](desc.dedicatedVideo) - total; d > total/20 || -d > total/20 { // both sizes leave out a little reserved memory, not the same
 		return 0, false
 	}
 	var adapter3 *comObject
-	if !adapter.call(comQueryInterface, uintptr(unsafe.Pointer(&iidDXGIAdapter3)), uintptr(unsafe.Pointer(&adapter3))) {
+	if !adapter.call(comQueryInterface, uintptr(unsafe.Pointer(&iidDXGIAdapter3)), uintptr(unsafe.Pointer(&adapter3))) { // #nosec G103 -- the system call takes the address of the value
 		return 0, false
 	}
 	defer adapter3.call(comRelease)
 	var info dxgiVideoMemoryInfo
-	if !adapter3.call(adapterQueryVideoMemory, 0, dxgiMemorySegmentGroupVR, uintptr(unsafe.Pointer(&info))) {
+	if !adapter3.call(adapterQueryVideoMemory, 0, dxgiMemorySegmentGroupVR, uintptr(unsafe.Pointer(&info))) { // #nosec G103 -- the system call takes the address of the value
 		return 0, false
 	}
-	return int64(info.budget), true
+	return intconv.To[int64](min(info.budget, math.MaxInt64)), true
 }

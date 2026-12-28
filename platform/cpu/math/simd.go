@@ -4,6 +4,7 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 const (
@@ -137,12 +138,12 @@ func float32Bytes(s []float32) []byte {
 	if len(s) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), len(s)*4)
+	return membytes.Of(s)
 }
 
 // ptrAt returns a pointer to b[off].
 func ptrAt(b []byte, off int) unsafe.Pointer {
-	return unsafe.Pointer(&b[off])
+	return unsafe.Pointer(&b[off]) // #nosec G103 -- the address of host memory for a call that takes one
 }
 
 // unsafeBytesI32 reinterprets s as its underlying bytes.
@@ -150,7 +151,7 @@ func unsafeBytesI32(s []int32) []byte {
 	if len(s) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), len(s)*4)
+	return membytes.Of(s)
 }
 
 // q4KScaleMin unpacks the 6-bit scale and min for K-quant sub-block j from

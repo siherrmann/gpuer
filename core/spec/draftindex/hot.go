@@ -1,5 +1,7 @@
 package draftindex
 
+import "github.com/siherrmann/gpuer/core/intconv"
+
 // Hot is the in-RAM tier: a suffix automaton over the most recent tokens (for the
 // longest self-match in O(1)) plus a bigram position chain that enumerates the
 // earlier occurrences of the current context. When it holds more than Cap tokens
@@ -80,7 +82,9 @@ func (h *Hot) evict() {
 	}
 }
 
-func skey(state int32, tok uint32) uint64 { return uint64(uint32(state))<<32 | uint64(tok) }
+func skey(state int32, tok uint32) uint64 {
+	return uint64(intconv.Wrap[uint32](state))<<32 | uint64(tok)
+}
 
 func (h *Hot) next(state int32, tok uint32) int32 {
 	if e, ok := h.tbl.get(skey(state, tok)); ok {
@@ -94,7 +98,7 @@ func (h *Hot) setNext(state int32, tok uint32, to int32) {
 		h.eto[e] = to
 		return
 	}
-	e := int32(len(h.etok))
+	e := intconv.To[int32](len(h.etok))
 	h.etok = append(h.etok, tok)
 	h.eto = append(h.eto, to)
 	h.esib = append(h.esib, h.ehead[state])
@@ -103,7 +107,7 @@ func (h *Hot) setNext(state int32, tok uint32, to int32) {
 }
 
 func (h *Hot) add(c uint32) {
-	pos := int32(len(h.text))
+	pos := intconv.To[int32](len(h.text))
 	h.text = append(h.text, c)
 	h.prev = append(h.prev, -1)
 	if pos >= 1 {
@@ -114,7 +118,7 @@ func (h *Hot) add(c uint32) {
 		h.chain.put(key, pos)
 	}
 	// suffix automaton extend
-	cur := int32(len(h.slen))
+	cur := intconv.To[int32](len(h.slen))
 	h.slen = append(h.slen, h.slen[h.last]+1)
 	h.link = append(h.link, 0)
 	h.ehead = append(h.ehead, -1)
@@ -130,7 +134,7 @@ func (h *Hot) add(c uint32) {
 		if h.slen[p]+1 == h.slen[q] {
 			h.link[cur] = q
 		} else {
-			cl := int32(len(h.slen))
+			cl := intconv.To[int32](len(h.slen))
 			h.slen = append(h.slen, h.slen[p]+1)
 			h.link = append(h.link, h.link[q])
 			h.ehead = append(h.ehead, -1)
@@ -270,7 +274,7 @@ func (t *u64tbl) get(k uint64) (int32, bool) {
 	if len(t.keys) == 0 {
 		return 0, false
 	}
-	mask := uint64(len(t.keys) - 1)
+	mask := intconv.To[uint64](len(t.keys) - 1)
 	for i := hash64(k) & mask; ; i = (i + 1) & mask {
 		if !t.used[i] {
 			return 0, false
@@ -285,7 +289,7 @@ func (t *u64tbl) put(k uint64, v int32) {
 	if (t.n+1)*2 > len(t.keys) {
 		t.grow()
 	}
-	mask := uint64(len(t.keys) - 1)
+	mask := intconv.To[uint64](len(t.keys) - 1)
 	for i := hash64(k) & mask; ; i = (i + 1) & mask {
 		if !t.used[i] {
 			t.used[i], t.keys[i], t.vals[i] = true, k, v

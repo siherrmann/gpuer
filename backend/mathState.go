@@ -3,6 +3,8 @@ package backend
 import (
 	"fmt"
 	"unsafe"
+
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // The state block: ONE mechanism for everything that changes from one decode step to the next (position, length) without the
@@ -81,7 +83,7 @@ func (s *StateBlock) Set(word int, v int32) { s.host[word] = v }
 // It is NOT ordered after replays already launched: on unified memory (Metal) the copy is a direct host write, so a
 // caller that rewrites the block while an earlier replay may still read it must synchronise the device first.
 func (s *StateBlock) Upload(stream Stream) error {
-	b := unsafe.Slice((*byte)(unsafe.Pointer(&s.host[0])), StateWords*4)
+	b := membytes.Of(s.host[:])[:StateWords*4]
 	return s.drv.MemcpyH2DAsync(s.ptr, b, stream)
 }
 

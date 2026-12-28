@@ -4,17 +4,20 @@ import (
 	leb "encoding/binary"
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 func attnF32View(b []byte) []float32 {
-	return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), len(b)/4)
+	_ = b[0] // an empty buffer is a mistake of the caller
+	return membytes.As[float32](b)
 }
 
 func attnU32View(b []byte) []uint32 {
-	return unsafe.Slice((*uint32)(unsafe.Pointer(&b[0])), len(b)/4)
+	_ = b[0] // an empty buffer is a mistake of the caller
+	return membytes.As[uint32](b)
 }
 
 func init() {
@@ -540,14 +543,14 @@ func kvQuantQ8_0(src []float32, dst []byte) {
 	for i := 0; i < 32; i++ {
 		q := int(math.Round(float64(src[i] * inv)))
 		q = min(max(q, -127), 127)
-		dst[4+i] = byte(int8(q))
+		dst[4+i] = intconv.Wrap[byte](int8(q))
 	}
 }
 
 func kvDequantQ8_0(blk []byte, out []float32) {
 	scale := math.Float32frombits(leb.LittleEndian.Uint32(blk[0:4]))
 	for i := 0; i < 32; i++ {
-		out[i] = float32(int8(blk[4+i])) * scale
+		out[i] = float32(intconv.Wrap[int8](blk[4+i])) * scale
 	}
 }
 
@@ -571,7 +574,7 @@ func kvQuantQ4_1(src []float32, dst []byte) {
 		q[i] = min(max(int(math.Round(float64((src[i]-mn)*inv))), 0), 15)
 	}
 	for j := 0; j < 16; j++ {
-		dst[8+j] = byte(q[2*j] | q[2*j+1]<<4)
+		dst[8+j] = intconv.Wrap[byte](q[2*j] | q[2*j+1]<<4)
 	}
 }
 

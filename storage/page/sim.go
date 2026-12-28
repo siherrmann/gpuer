@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/graph"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Workload is a layout-independent list of record accesses per query: Adj nodes (adjacency read during
@@ -47,15 +48,15 @@ type SeedFn func(target int32, rng *rand.Rand) []int32
 // textBytes[v] / adjBytes derive the useful bytes (nil sizes: 1 each).
 func GenWorkload(g *graph.Graph, seeds SeedFn, textBytes []uint32, o WorkloadOpts) *Workload {
 	n := g.N()
-	rng := rand.New(rand.NewSource(o.Seed))
+	rng := rand.New(rand.NewSource(o.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	perm := RandomOrder(n, o.Seed+11)
 	var tz *rand.Zipf
 	var tperm []int32
 	if len(o.Topics) > 1 {
-		tz = rand.NewZipf(rng, math.Max(o.TopicS, 1.0001), 1, uint64(len(o.Topics)-1))
+		tz = rand.NewZipf(rng, math.Max(o.TopicS, 1.0001), 1, intconv.To[uint64](len(o.Topics)-1))
 		tperm = RandomOrder(len(o.Topics), o.Seed+12)
 	}
-	zipf := rand.NewZipf(rng, math.Max(o.ZipfS, 1.0001), 1, uint64(n-1))
+	zipf := rand.NewZipf(rng, math.Max(o.ZipfS, 1.0001), 1, intconv.To[uint64](n-1))
 	wdeg := make([]float32, n)
 	for u := 0; u < n; u++ {
 		_, w := g.Row(int32(u))
@@ -87,7 +88,7 @@ func GenWorkload(g *graph.Graph, seeds SeedFn, textBytes []uint32, o WorkloadOpt
 			t = prev[rng.Intn(len(prev))]
 		case r < o.Stay+o.Recent:
 			lo := int(float64(n) * (1 - o.RecentFrac))
-			t = int32(lo + rng.Intn(n-lo))
+			t = intconv.To[int32](lo + rng.Intn(n-lo))
 		default:
 			if tz != nil {
 				m := o.Topics[tperm[tz.Uint64()]]
@@ -143,7 +144,7 @@ func GenWorkload(g *graph.Graph, seeds SeedFn, textBytes []uint32, o WorkloadOpt
 			useful += int64(g.Deg(u)) * 8
 		}
 		uadj := useful
-		w.NAdj = append(w.NAdj, int32(len(adj)))
+		w.NAdj = append(w.NAdj, intconv.To[int32](len(adj)))
 		w.UAdj = append(w.UAdj, int32(uadj))
 		w.Nodes = append(w.Nodes, adj...)
 		for _, x := range all[:topn] {
@@ -157,7 +158,7 @@ func GenWorkload(g *graph.Graph, seeds SeedFn, textBytes []uint32, o WorkloadOpt
 		for _, x := range all {
 			prev = append(prev, x.v)
 		}
-		w.Off = append(w.Off, int32(len(w.Nodes)))
+		w.Off = append(w.Off, intconv.To[int32](len(w.Nodes)))
 		w.Useful = append(w.Useful, int32(useful))
 	}
 	return w
@@ -253,7 +254,7 @@ func (w *Workload) Part(adj, res bool) *Workload {
 			o.Nodes = append(o.Nodes, ns[na:]...)
 			u += w.Useful[q] - w.UAdj[q]
 		}
-		o.Off = append(o.Off, int32(len(o.Nodes)))
+		o.Off = append(o.Off, intconv.To[int32](len(o.Nodes)))
 		o.Useful = append(o.Useful, u)
 		o.NAdj = append(o.NAdj, 0)
 		o.UAdj = append(o.UAdj, 0)

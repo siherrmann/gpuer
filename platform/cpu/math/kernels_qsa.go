@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Qwen4's QSA indexer (see program.OP_QSA_GROUP_KEY): the group keys of the index layer's V plane, the per-row group
@@ -38,7 +39,7 @@ func (q qsaRowSel) attends(s int) bool {
 	if g >= q.complete {
 		return true
 	}
-	return qsaTaken(q.scores[g], uint32(g), q.thr, q.tie)
+	return qsaTaken(q.scores[g], intconv.To[uint32](g), q.thr, q.tie)
 }
 
 // qsaTaken reports whether a group of score sc and index g passes the threshold (thr, tie): a score above thr, or

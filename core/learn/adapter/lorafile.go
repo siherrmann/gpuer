@@ -145,7 +145,7 @@ func Write(path string, f *File) error {
 		}
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf, 0o644); err != nil {
+	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -153,7 +153,7 @@ func Write(path string, f *File) error {
 
 // Read decodes an adapter file.
 func Read(path string) (*File, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- a file of the store or one the caller names
 	if err != nil {
 		return nil, err
 	}

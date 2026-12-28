@@ -2,9 +2,9 @@ package fixtures
 
 import (
 	"testing"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/tests/harness"
 
 	"github.com/stretchr/testify/require"
@@ -71,7 +71,7 @@ func NewFusedLayerWeightPool(t testing.TB, bh *harness.Raw) *FusedLayerWeightPoo
 		return f
 	}
 	putF := func(off int64, f []float32) {
-		copy(pool[off:off+int64(len(f)*4)], unsafe.Slice((*byte)(unsafe.Pointer(&f[0])), len(f)*4))
+		copy(pool[off:off+int64(len(f)*4)], membytes.Of(f))
 	}
 	putF(offAttnNorm, onesish(ATTN_HIDDEN_DIM))
 	putF(offQNorm, onesish(ATTN_HEAD_DIM))

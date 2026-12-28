@@ -64,23 +64,23 @@ func (f osFile) Size() (int64, error) {
 	return st.Size(), nil
 }
 
-func (OSFS) MkdirAll(dir string) error { return os.MkdirAll(dir, 0o755) }
+func (OSFS) MkdirAll(dir string) error { return os.MkdirAll(dir, 0o750) }
 func (OSFS) Create(path string) (File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, err
 	}
 	return osFile{f}, nil
 }
 func (OSFS) CreateExcl(path string) (File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, err
 	}
 	return osFile{f}, nil
 }
 func (OSFS) Open(path string) (File, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func (OSFS) ReadDir(dir string) ([]DirEntry, error) {
 	return out, nil // os.ReadDir sorts
 }
 func (OSFS) SyncFile(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return err
 	}
@@ -142,11 +142,11 @@ func WriteFileSync(fsys FS, path string, data []byte) error {
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	return f.Close()

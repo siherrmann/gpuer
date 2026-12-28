@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileElementwise.go: CompileProgram's simple elementwise/activation
@@ -24,9 +25,9 @@ func compileGLU(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *const
 	}
 	return []plannedCmd{{
 		kernel: kernel,
-		grid:   [3]uint32{uint32((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
 		bufArgs:      []backend.DevicePtr{actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.InBOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM)},
-		constOffsets: []int64{pool.add(uint32(op.DimM))},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM))},
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -37,9 +38,9 @@ func compileGELU(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 	op := ops[i]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_GELU,
-		grid:   [3]uint32{uint32((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
 		bufArgs:      []backend.DevicePtr{actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM)},
-		constOffsets: []int64{pool.add(uint32(op.DimM))},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM))},
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -50,9 +51,9 @@ func compileSiLU(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 	op := ops[i]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_SILU,
-		grid:   [3]uint32{uint32(((op.DimM+3)/4 + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32](((op.DimM+3)/4 + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs:      []backend.DevicePtr{actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM)},
-		constOffsets: []int64{pool.add(uint32(op.DimM))},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM))},
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -63,9 +64,9 @@ func compileSigmoid(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 	op := ops[i]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_SIGMOID,
-		grid:   [3]uint32{uint32(((op.DimM+3)/4 + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32](((op.DimM+3)/4 + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs:      []backend.DevicePtr{actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM)},
-		constOffsets: []int64{pool.add(uint32(op.DimM))},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM))},
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -76,9 +77,9 @@ func compileElementwiseMul(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 	op := ops[i]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_MUL,
-		grid:   [3]uint32{uint32((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
 		bufArgs:      []backend.DevicePtr{actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.InBOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM)},
-		constOffsets: []int64{pool.add(uint32(op.DimM))},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM))},
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -95,13 +96,13 @@ func compileAddBias(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 	total := rows * cols
 	return []plannedCmd{{
 		kernel: backend.KERNEL_BIAS_ADD,
-		grid:   [3]uint32{uint32(rows), uint32((cols + 255) / 256), 1}, tg: [3]uint32{1, 256, 1},
+		grid:   [3]uint32{uint32(rows), intconv.Wrap[uint32]((cols + 255) / 256), 1}, tg: [3]uint32{1, 256, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, total),
-			wByte(bufs, op.InBOffset, uint32(cols)*4),
+			wByte(bufs, op.InBOffset, intconv.Wrap[uint32](cols)*4),
 			actF(bufs, op.OutOffset, total),
 		},
-		constOffsets: []int64{pool.add(uint32(rows)), pool.add(uint32(cols))},
+		constOffsets: []int64{pool.add(uint32(rows)), pool.add(intconv.Wrap[uint32](cols))},
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -112,9 +113,9 @@ func compileScale(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *con
 	op := ops[i]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_SCALE,
-		grid:   [3]uint32{uint32((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
 		bufArgs:      []backend.DevicePtr{actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM)},
-		constOffsets: []int64{pool.add(uint32(op.DimM)), pool.add(op.ScalarParam1)},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(op.ScalarParam1)},
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -125,12 +126,12 @@ func compileElementwiseAdd(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 	op := ops[i]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_ADD,
-		grid:   [3]uint32{uint32((op.DimM + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((op.DimM + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.InBOffset, op.DimM),
 			actF(bufs, op.OutOffset, op.DimM),
 		},
-		constOffsets: []int64{pool.add(uint32(op.DimM))},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM))},
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -141,12 +142,12 @@ func compileClamp(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *con
 	op := ops[i]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_CLAMP,
-		grid:   [3]uint32{uint32((op.DimM + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((op.DimM + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM),
 		},
 		constOffsets: []int64{
-			pool.add(op.ScalarParam1), pool.add(op.ScalarParam2), pool.add(uint32(op.DimM)),
+			pool.add(op.ScalarParam1), pool.add(op.ScalarParam2), pool.add(intconv.Wrap[uint32](op.DimM)),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -161,11 +162,11 @@ func compileQuickGELU(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_QUICK_GELU,
-		grid:   [3]uint32{uint32((int(op.DimM+3)/4 + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.To[uint32]((int(op.DimM+3)/4 + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM),
 		},
-		constOffsets: []int64{pool.add(uint32(op.DimM))},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM))},
 		barrierAfter: true,
 	}}, 1, nil
 }

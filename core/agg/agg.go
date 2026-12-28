@@ -33,6 +33,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Errors returned by the codecs.
@@ -97,7 +99,7 @@ func putU(dst []byte, v uint64, n int) []byte {
 		v = m
 	}
 	for i := 0; i < n; i++ {
-		dst = append(dst, byte(v>>(8*uint(i))))
+		dst = append(dst, intconv.Wrap[byte](v>>(8*uint(i))))
 	}
 	return dst
 }
@@ -113,7 +115,7 @@ func getU(src []byte, n int) uint64 {
 func spec(id, ver byte, params ...int) []byte {
 	b := []byte{id, ver}
 	for _, p := range params {
-		b = binary.AppendUvarint(b, uint64(p))
+		b = binary.AppendUvarint(b, intconv.To[uint64](p))
 	}
 	return b
 }

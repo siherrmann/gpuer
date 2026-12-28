@@ -29,8 +29,9 @@ bench:
 # coverage number per package, not two that can disagree.
 cover:
 	go test -coverprofile=coverage.out $$(go list ./... | grep -Ev 'gpuer/tests/(shaders|bench)$$') | sed 's/[[:space:]]*coverage:.*//'
+	grep -v '/mocks/' coverage.out > coverage.out.tmp && mv coverage.out.tmp coverage.out
 	@echo
-	@echo "per-package coverage:"
+	@echo "per-package coverage (generated code excluded, as CI reports it):"
 	@awk 'NR>1 { \
 		split($$1, a, ":"); n = split(a[1], p, "/"); dir = ""; \
 		for (i = 1; i < n; i++) dir = dir (i > 1 ? "/" : "") p[i]; \
@@ -86,4 +87,4 @@ example:
 	go run ./example/rmsnorm
 
 clean:
-	rm -f coverage.out coverage.html
+	rm -f coverage.out coverage.out.tmp coverage.html

@@ -67,7 +67,7 @@ func quantise(c []float32) [][3]uint32 {
 		}
 		s := col
 		if n > 200000 { // percentile from a sample
-			r := rand.New(rand.NewSource(1))
+			r := rand.New(rand.NewSource(1)) // #nosec G404 -- seeded so that a run can be repeated, not security
 			s = make([]float32, 100000)
 			for i := range s {
 				s[i] = col[r.Intn(n)]
@@ -126,7 +126,7 @@ func PCA3(v []float32, d int) []float32 {
 		mean[j] /= float64(n)
 	}
 	axes := make([][]float64, 0, 3)
-	rng := rand.New(rand.NewSource(3))
+	rng := rand.New(rand.NewSource(3)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	for a := 0; a < 3; a++ {
 		w := make([]float64, d)
 		for j := range w {
@@ -183,7 +183,7 @@ func PCA3(v []float32, d int) []float32 {
 // RandProj3 projects onto 3 random directions (the weak baseline for Hilbert on embeddings).
 func RandProj3(v []float32, d int, seed int64) []float32 {
 	n := len(v) / d
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	r := make([]float32, 3*d)
 	for i := range r {
 		r[i] = float32(rng.NormFloat64())

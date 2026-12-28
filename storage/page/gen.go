@@ -5,6 +5,7 @@ import (
 	"math/rand"
 
 	"github.com/siherrmann/gpuer/core/graph"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // SynthParams configures the LFR-style hierarchical synthetic graph. These graphs are SYSTEMS benchmarks (layout,
@@ -48,7 +49,7 @@ type Synth struct {
 // GenSynth builds the graph. Arrival order is a bursty interleaving of popular communities (temporal locality
 // of a real stream: what was written together is related), so arrival layout is a fair baseline.
 func GenSynth(p SynthParams) *Synth {
-	rng := rand.New(rand.NewSource(p.Seed))
+	rng := rand.New(rand.NewSource(p.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	n := p.N
 	var csz []int
 	for tot := 0; tot < n; {
@@ -78,7 +79,7 @@ func GenSynth(p SynthParams) *Synth {
 			lab[0][v] = int32(c)
 			for l := 1; l <= p.Levels; l++ {
 				g /= p.Fanout
-				lab[l][v] = int32(g)
+				lab[l][v] = intconv.To[int32](g)
 			}
 		}
 	}
@@ -130,7 +131,7 @@ func GenSynth(p SynthParams) *Synth {
 					u = u2
 				}
 			}
-			b.Add(int32(arr[v]), int32(arr[u]), 1)
+			b.Add(intconv.To[int32](arr[v]), intconv.To[int32](arr[u]), 1)
 		}
 	}
 	s := &Synth{G: b.Build(), Size: make([]uint32, n), Text: make([]uint32, n), Lab: make([][]int32, p.Levels+1), Leaf: make([][]int32, nl), Dim: p.Dim}
@@ -142,12 +143,12 @@ func GenSynth(p SynthParams) *Synth {
 		for l := range s.Lab {
 			s.Lab[l][a] = lab[l][v]
 		}
-		s.Leaf[leafOf[v]] = append(s.Leaf[leafOf[v]], int32(a))
+		s.Leaf[leafOf[v]] = append(s.Leaf[leafOf[v]], intconv.To[int32](a))
 		t := math.Exp(rng.NormFloat64()*0.7) * p.TextMean / math.Exp(0.245)
 		s.Text[a] = uint32(math.Min(math.Max(t, 64), 8000))
 	}
 	for v := 0; v < n; v++ {
-		s.Size[v] = 16 + uint32(s.G.Deg(int32(v)))*8 + s.Text[v]
+		s.Size[v] = 16 + intconv.To[uint32](s.G.Deg(int32(v)))*8 + s.Text[v]
 	}
 	if p.Dim > 0 {
 		s.Coords = make([]float32, n*p.Dim)
@@ -268,7 +269,7 @@ func (s *Synth) SeedFn(k int) SeedFn {
 				c = parent[s.Lab[1][t]]
 			}
 			if c == nil {
-				out = append(out, int32(rng.Intn(n)))
+				out = append(out, intconv.To[int32](rng.Intn(n)))
 			} else {
 				out = append(out, c[rng.Intn(len(c))])
 			}

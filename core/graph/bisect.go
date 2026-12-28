@@ -1,6 +1,10 @@
 package graph
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // BisectOrder is recursive balanced graph bisection (Kernighan-Lin style move/swap by cut gain, in the spirit of
 // the BP ordering of Dhulipala et al., KDD'16, with the plain edge-cut objective). pagesNodes is the target
@@ -121,7 +125,7 @@ func bucket(b *bisector, lo, hi int, left bool, gain func(int32, bool) int32) []
 	gs := make([]int16, hi-lo)
 	for i := lo; i < hi; i++ {
 		x := gain(b.ord[i], left)
-		gs[i-lo] = int16(x)
+		gs[i-lo] = intconv.Wrap[int16](x)
 		cnt[clip-x+1]++ // descending
 	}
 	for i := 1; i < len(cnt); i++ {

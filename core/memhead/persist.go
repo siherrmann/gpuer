@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const magic = "gpuer-memhead/1\n"
@@ -67,7 +68,7 @@ func (h *TwoScale) marshal(w io.Writer, liveOnly bool) error {
 		if s.live {
 			lv = 1
 		}
-		if err := wr([]int64{int64(s.tag), int64(s.start), int64(s.end), lv}); err != nil {
+		if err := wr([]int64{intconv.Wrap[int64](s.tag), int64(s.start), int64(s.end), lv}); err != nil {
 			return err
 		}
 	}
@@ -107,8 +108,8 @@ func (h *TwoScale) Unmarshal(ctx backend.DriverContext, r io.Reader) error {
 	if err := rd(hdr); err != nil {
 		return err
 	}
-	if int(hdr[0]) != h.d || int(hdr[1]) != h.cfg.Dp || hdr[2] != h.cfg.Seed || uint32(hdr[3]) != math.Float32bits(h.cfg.KbC) || int(hdr[4]) != h.cfg.Vocab {
-		return fmt.Errorf("memhead: fingerprint mismatch (file: dim %d, features %d, seed %d, kbC bits %x, vocab %d)", hdr[0], hdr[1], hdr[2], uint32(hdr[3]), hdr[4])
+	if int(hdr[0]) != h.d || int(hdr[1]) != h.cfg.Dp || hdr[2] != h.cfg.Seed || intconv.Wrap[uint32](hdr[3]) != math.Float32bits(h.cfg.KbC) || int(hdr[4]) != h.cfg.Vocab {
+		return fmt.Errorf("memhead: fingerprint mismatch (file: dim %d, features %d, seed %d, kbC bits %x, vocab %d)", hdr[0], hdr[1], hdr[2], intconv.Wrap[uint32](hdr[3]), hdr[4])
 	}
 	n, nseg, nmu := int(hdr[5]), int(hdr[6]), int(hdr[7])
 	pr := make([]float32, 6)
@@ -168,13 +169,13 @@ func (h *TwoScale) Unmarshal(ctx backend.DriverContext, r io.Reader) error {
 			_ = h.drv.Free(unit)
 			return err
 		}
-		err = h.appendUnit(ctx, unit, toks[s.start:s.end], uint64(s.tag))
+		err = h.appendUnit(ctx, unit, toks[s.start:s.end], intconv.Wrap[uint64](s.tag))
 		_ = h.drv.Free(unit)
 		if err != nil {
 			return err
 		}
 		if s.live == 0 {
-			if err := h.Retract(ctx, uint64(s.tag)); err != nil {
+			if err := h.Retract(ctx, intconv.Wrap[uint64](s.tag)); err != nil {
 				return err
 			}
 		}

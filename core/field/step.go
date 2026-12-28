@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // ErrBatch is returned for a batch or a ray set whose sizes do not match the field.
@@ -38,7 +39,7 @@ func (f *Field) Step(ctx context.Context, b Batch) (float64, error) {
 		return 0, err
 	}
 	f.step++
-	if err := f.forward(rays, uint32(f.step)); err != nil {
+	if err := f.forward(rays, intconv.To[uint32](f.step)); err != nil {
 		return 0, err
 	}
 	if err := f.backward(); err != nil {
@@ -67,11 +68,11 @@ func (f *Field) forward(rays int, seed uint32) error {
 	c, r, n := f.cfg, f.r, rays*f.cfg.Samples
 	L := f.layers
 	if err := r.run1(backend.KERNEL_RAY_MARCH, rays, []backend.DevicePtr{f.rayO, f.rayD, f.occ, f.pos, f.dir, f.delta},
-		int32(rays), int32(c.Samples), int32(c.Steps), int32(c.Grid), c.Box.Lo[0], c.Box.Lo[1], c.Box.Lo[2], c.Box.Size, seed); err != nil {
+		intconv.To[int32](rays), intconv.To[int32](c.Samples), intconv.To[int32](c.Steps), intconv.To[int32](c.Grid), c.Box.Lo[0], c.Box.Lo[1], c.Box.Lo[2], c.Box.Size, seed); err != nil {
 		return err
 	}
 	if err := r.run1(backend.KERNEL_HASHGRID_FWD, n*c.Levels, []backend.DevicePtr{f.pos, f.table, f.levelRes, f.feat},
-		int32(n), int32(c.Levels), int32(c.Features), int32(c.Log2Table)); err != nil {
+		intconv.To[int32](n), intconv.To[int32](c.Levels), intconv.To[int32](c.Features), intconv.To[int32](c.Log2Table)); err != nil {
 		return err
 	}
 	if err := L[layerDensityIn].forward(r, f.feat, n); err != nil {
@@ -80,15 +81,15 @@ func (f *Field) forward(rays int, seed uint32) error {
 	if err := L[layerDensityOut].forward(r, L[layerDensityIn].output(), n); err != nil {
 		return err
 	}
-	if err := r.run1(backend.KERNEL_SH_ENCODE, n, []backend.DevicePtr{f.dir, f.sh}, int32(n)); err != nil {
+	if err := r.run1(backend.KERNEL_SH_ENCODE, n, []backend.DevicePtr{f.dir, f.sh}, intconv.To[int32](n)); err != nil {
 		return err
 	}
 	if err := r.run1(backend.KERNEL_COPY_COLS, n*GeoFeatures, []backend.DevicePtr{L[layerDensityOut].output(), f.colIn},
-		int32(n), int32(GeoFeatures), int32(ColorIn), int32(0)); err != nil {
+		intconv.To[int32](n), int32(GeoFeatures), int32(ColorIn), int32(0)); err != nil {
 		return err
 	}
 	if err := r.run1(backend.KERNEL_COPY_COLS, n*SHCoeffs, []backend.DevicePtr{f.sh, f.colIn},
-		int32(n), int32(SHCoeffs), int32(ColorIn), int32(GeoFeatures)); err != nil {
+		intconv.To[int32](n), int32(SHCoeffs), int32(ColorIn), int32(GeoFeatures)); err != nil {
 		return err
 	}
 	in := f.colIn
@@ -99,7 +100,7 @@ func (f *Field) forward(rays int, seed uint32) error {
 		in = l.output()
 	}
 	return r.run1(backend.KERNEL_VOLUME_RENDER_FWD, rays, []backend.DevicePtr{L[layerDensityOut].output(), L[layerColorOut].output(), f.delta, f.bg, f.color, f.acc},
-		int32(rays), int32(c.Samples), int32(GeoFeatures), int32(ColorOut))
+		intconv.To[int32](rays), intconv.To[int32](c.Samples), int32(GeoFeatures), int32(ColorOut))
 }
 
 // backward computes the loss of the last forward over a full batch and the gradients of every parameter.
@@ -107,7 +108,7 @@ func (f *Field) backward() error {
 	c, r, n, rays, h := f.cfg, f.r, f.n, f.cfg.Rays, f.cfg.Hidden
 	L := f.layers
 	if err := r.run1(backend.KERNEL_VOLUME_LOSS, rays, []backend.DevicePtr{f.color, f.acc, f.target, f.bg, f.dColor, f.dAcc, f.loss},
-		int32(rays), c.AlphaWeight); err != nil {
+		intconv.To[int32](rays), c.AlphaWeight); err != nil {
 		return err
 	}
 	if err := r.fill(f.dGeo, n*GeoFeatures, 0); err != nil {
@@ -115,7 +116,7 @@ func (f *Field) backward() error {
 	}
 	if err := r.run1(backend.KERNEL_VOLUME_RENDER_BWD, rays,
 		[]backend.DevicePtr{L[layerDensityOut].output(), L[layerColorOut].output(), f.delta, f.bg, f.dColor, f.dAcc, f.dGeo, f.dRgb},
-		int32(rays), int32(c.Samples), int32(GeoFeatures), int32(ColorOut)); err != nil {
+		intconv.To[int32](rays), intconv.To[int32](c.Samples), int32(GeoFeatures), int32(ColorOut)); err != nil {
 		return err
 	}
 	// The color network's input gradient is only needed for the geometry columns; it adds to the density gradient
@@ -140,7 +141,7 @@ func (f *Field) backward() error {
 		return err
 	}
 	return r.run1(backend.KERNEL_HASHGRID_BWD, n*c.Levels, []backend.DevicePtr{f.pos, f.dFeat, f.levelRes, f.dTable},
-		int32(n), int32(c.Levels), int32(c.Features), int32(c.Log2Table))
+		intconv.To[int32](n), intconv.To[int32](c.Levels), intconv.To[int32](c.Features), intconv.To[int32](c.Log2Table))
 }
 
 // optimize applies one AdamW step to every layer and to the hash table.

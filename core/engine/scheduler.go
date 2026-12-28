@@ -7,9 +7,9 @@ package engine
 import (
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/platform/cpu"
 	cpumath "github.com/siherrmann/gpuer/platform/cpu/math"
 )
@@ -275,7 +275,7 @@ func (s *GPUEulerSchedule) DownloadHostSchedule(driver backend.GPUDriver) (Euler
 		return EulerScheduleParams{}, err
 	}
 
-	tInt32 := unsafe.Slice((*int32)(unsafe.Pointer(&tBytes[0])), s.NumInferenceSteps)
+	tInt32 := membytes.As[int32](tBytes)[:s.NumInferenceSteps]
 	timesteps := make([]int, s.NumInferenceSteps)
 	for i, v := range tInt32 {
 		timesteps[i] = int(v)
@@ -283,10 +283,10 @@ func (s *GPUEulerSchedule) DownloadHostSchedule(driver backend.GPUDriver) (Euler
 
 	return EulerScheduleParams{
 		Timesteps:         timesteps,
-		Sigmas:            unsafe.Slice((*float32)(unsafe.Pointer(&sBytes[0])), s.NumInferenceSteps+1),
-		DtCoeffs:          unsafe.Slice((*float32)(unsafe.Pointer(&dtBytes[0])), s.NumInferenceSteps),
-		SqrtOneMinusAlpha: unsafe.Slice((*float32)(unsafe.Pointer(&sq1mBytes[0])), s.NumInferenceSteps),
-		SqrtAlpha:         unsafe.Slice((*float32)(unsafe.Pointer(&sqaBytes[0])), s.NumInferenceSteps),
+		Sigmas:            membytes.As[float32](sBytes)[:s.NumInferenceSteps+1],
+		DtCoeffs:          membytes.As[float32](dtBytes)[:s.NumInferenceSteps],
+		SqrtOneMinusAlpha: membytes.As[float32](sq1mBytes)[:s.NumInferenceSteps],
+		SqrtAlpha:         membytes.As[float32](sqaBytes)[:s.NumInferenceSteps],
 	}, nil
 }
 

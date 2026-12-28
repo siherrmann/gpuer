@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -41,7 +43,7 @@ func parseOffloadBundle(data []byte) ([]offloadBundleEntry, error) {
 	// The count is untrusted: every entry header takes at least 24 bytes, so never preallocate
 	// more than the blob could hold. A bogus count then ends in a truncation error below.
 	capHint := count
-	if max := uint64(len(data)-pos) / 24; capHint > max {
+	if max := intconv.To[uint64](len(data)-pos) / 24; capHint > max {
 		capHint = max
 	}
 	entries := make([]offloadBundleEntry, 0, capHint)
@@ -53,11 +55,11 @@ func parseOffloadBundle(data []byte) ([]offloadBundleEntry, error) {
 		size := binary.LittleEndian.Uint64(data[pos+8:])
 		idLen := binary.LittleEndian.Uint64(data[pos+16:])
 		pos += 24
-		if idLen > uint64(len(data)-pos) {
+		if idLen > intconv.To[uint64](len(data)-pos) {
 			return nil, fmt.Errorf("parseOffloadBundle: truncated entry %d id", i)
 		}
-		id := string(data[pos : pos+int(idLen)])
-		pos += int(idLen)
+		id := string(data[pos : pos+intconv.To[int](idLen)])
+		pos += intconv.To[int](idLen)
 		if size == 0 {
 			continue
 		}

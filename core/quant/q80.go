@@ -7,6 +7,8 @@ package quant
 import (
 	"encoding/binary"
 	"math"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // DecodeQ8_0 expands blocks of 36 bytes (float32 scale + 32 int8) into dst.
@@ -17,7 +19,7 @@ func DecodeQ8_0(dst []float32, src []byte) {
 		blk := src[b*36 : b*36+36]
 		sc := math.Float32frombits(binary.LittleEndian.Uint32(blk[0:]))
 		for i := 0; i < 32; i++ {
-			dst[b*32+i] = float32(int8(blk[4+i])) * sc
+			dst[b*32+i] = float32(intconv.Wrap[int8](blk[4+i])) * sc
 		}
 	}
 }
@@ -43,7 +45,7 @@ func EncodeQ8_0(dst []byte, src []float32) {
 		for i := 0; i < 32; i++ {
 			q := math.Round(float64(src[b*32+i] * inv))
 			q = math.Max(-127, math.Min(127, q))
-			blk[4+i] = byte(int8(q))
+			blk[4+i] = intconv.Wrap[byte](int8(q))
 		}
 	}
 }

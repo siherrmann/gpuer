@@ -2,6 +2,8 @@
 
 package math
 
+import "github.com/siherrmann/gpuer/core/intconv"
+
 func cpuid(eaxArg, ecxArg uint32) (eax, ebx, ecx, edx uint32)
 func xgetbv() (eax, edx uint32)
 
@@ -49,9 +51,9 @@ func axpyF32AVX2(alpha float32, x, y *float32, n int)
 // cannot be determined.
 func smtWidth() int {
 	maxLeaf, ebx, ecx, edx := cpuid(0, 0)
-	vendor := string([]byte{byte(ebx), byte(ebx >> 8), byte(ebx >> 16), byte(ebx >> 24),
-		byte(edx), byte(edx >> 8), byte(edx >> 16), byte(edx >> 24),
-		byte(ecx), byte(ecx >> 8), byte(ecx >> 16), byte(ecx >> 24)})
+	vendor := string([]byte{intconv.Wrap[byte](ebx), intconv.Wrap[byte](ebx >> 8), intconv.Wrap[byte](ebx >> 16), byte(ebx >> 24),
+		intconv.Wrap[byte](edx), intconv.Wrap[byte](edx >> 8), intconv.Wrap[byte](edx >> 16), byte(edx >> 24),
+		intconv.Wrap[byte](ecx), intconv.Wrap[byte](ecx >> 8), intconv.Wrap[byte](ecx >> 16), byte(ecx >> 24)})
 	switch vendor {
 	case "AuthenticAMD":
 		if maxExt, _, _, _ := cpuid(0x80000000, 0); maxExt >= 0x8000001E {

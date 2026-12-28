@@ -23,7 +23,7 @@ type Reader struct {
 // OpenReader opens a Writer file set. direct selects unbuffered page reads (Windows), as in OpenFile; buffers passed to the
 // read methods must then be 4 KiB aligned (AlignedBuf).
 func OpenReader(path string, direct bool) (*Reader, error) {
-	top, err := os.ReadFile(path + ".top")
+	top, err := os.ReadFile(path + ".top") // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNotSealed, err)
 	}
@@ -44,16 +44,16 @@ func OpenReader(path string, direct bool) (*Reader, error) {
 		r.filePages = st.Size() / int64(r.PageBytes)
 	}
 	if r.HeadBytes > 0 {
-		b, err := os.ReadFile(path + ".head")
+		b, err := os.ReadFile(path + ".head") // #nosec G304 -- the caller names the file
 		if err != nil {
-			r.File.Close()
+			_ = r.File.Close()
 			return nil, fmt.Errorf("%w: %v", ErrHeadCorrupt, err)
 		}
 		want := 16 + int(r.Pages)*r.HeadBytes + 4
 		if len(b) != want || string(b[:4]) != headMagic ||
 			crc32.Checksum(b[:len(b)-4], sumTable) != binary.LittleEndian.Uint32(b[len(b)-4:]) ||
 			int(binary.LittleEndian.Uint32(b[4:])) != r.HeadBytes || int64(binary.LittleEndian.Uint64(b[8:])) != r.Pages {
-			r.File.Close()
+			_ = r.File.Close()
 			return nil, ErrHeadCorrupt
 		}
 		r.heads = b[16 : len(b)-4]

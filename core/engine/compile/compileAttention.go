@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileAttention.go: CompileProgram's attention-pipeline opcodes --
@@ -14,7 +15,7 @@ import (
 
 // kvqF views the quantised KV pool at the block the float offset falls in.
 func kvqF(bufs PlannedBuffers, floatOffset uint64, count int64) backend.DevicePtr {
-	return bufs.KVQuant.Offset(int64(floatOffset/32)*int64(bufs.KVQuantBlkBytes), count)
+	return bufs.KVQuant.Offset(intconv.To[int64](floatOffset/32)*int64(bufs.KVQuantBlkBytes), count)
 }
 
 // compileMRoPE lowers the OP_M_RO_PE_ROTATE micro-op at i to its kernel commands
@@ -31,20 +32,20 @@ func compileMRoPE(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *con
 	mSec0 := int32(op.ScalarParam2)
 	mSec1 := int32(op.ScalarParam3)
 	mMode := op.Flags
-	qElems := int32(mNumRows * mNHeads * mHeadDim)
-	kElems := int32(mNumRows * mNKVHeads * mHeadDim)
+	qElems := intconv.To[int32](mNumRows * mNHeads * mHeadDim)
+	kElems := intconv.To[int32](mNumRows * mNKVHeads * mHeadDim)
 	total := mNumRows * mNHeads * (mHeadDim / 2)
 	return []plannedCmd{{
 		kernel: backend.KERNEL_MROPE_ROTATE,
-		grid:   [3]uint32{uint32((total + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.To[uint32]((total + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, qElems),
 			actF(bufs, op.InBOffset, kElems),
 			bufs.MRoPEPositions,
 		},
 		constOffsets: []int64{
-			pool.add(uint32(mNumRows)), pool.add(uint32(mNHeads)), pool.add(uint32(mNKVHeads)), pool.add(uint32(mHeadDim)),
-			pool.add(uint32(mSec0)), pool.add(uint32(mSec1)), pool.add(op.ScalarParam1), pool.add(uint32(mMode)),
+			pool.add(intconv.To[uint32](mNumRows)), pool.add(intconv.To[uint32](mNHeads)), pool.add(intconv.To[uint32](mNKVHeads)), pool.add(intconv.To[uint32](mHeadDim)),
+			pool.add(intconv.Wrap[uint32](mSec0)), pool.add(intconv.Wrap[uint32](mSec1)), pool.add(op.ScalarParam1), pool.add(uint32(mMode)),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -54,16 +55,16 @@ func compileMRoPE(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *con
 // and reports how many micro-ops it consumed.
 func compileRoPE(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	nHeads := uint32(op.DimN)
-	nKVHeads := uint32(op.DimM)
-	headDim := uint32(op.DimK)
+	nHeads := intconv.Wrap[uint32](op.DimN)
+	nKVHeads := intconv.Wrap[uint32](op.DimM)
+	headDim := intconv.Wrap[uint32](op.DimK)
 	rotDim := uint32(op.ScalarParam2)
 	if rotDim == 0 {
 		rotDim = headDim
 	}
 	totalThreads := nHeads * (rotDim / 2)
-	qElems := int32(nHeads * headDim)
-	kElems := int32(nKVHeads * headDim)
+	qElems := intconv.Wrap[int32](nHeads * headDim)
+	kElems := intconv.Wrap[int32](nKVHeads * headDim)
 	mode := op.Flags & 0xFF
 	if op.Flags&program.RO_PE_FUSE_K_CACHE_BIT != 0 {
 		if bufs.KVQuant != nil {
@@ -81,7 +82,7 @@ func compileRoPE(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 			},
 			constOffsets: []int64{
 				pool.add(nHeads), pool.add(nKVHeads), pool.add(headDim), pool.add(op.ScalarParam1), pool.add(float32(rotDim)),
-				pool.add(uint32(op.IndexOffset)), pool.add(boolU32(op.Flags&program.RO_PE_CIRCULAR_BIT != 0)),
+				pool.add(intconv.To[uint32](op.IndexOffset)), pool.add(boolU32(op.Flags&program.RO_PE_CIRCULAR_BIT != 0)),
 			},
 			barrierAfter: true,
 		}}, 1, nil
@@ -95,7 +96,7 @@ func compileRoPE(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 	}
 	ropeGridY := uint32(1)
 	if h, ok := driver.(interface{ WideBatchGrid() int }); ok && h.WideBatchGrid() > 1 {
-		ropeGridY = uint32(h.WideBatchGrid())
+		ropeGridY = intconv.To[uint32](h.WideBatchGrid())
 	}
 	if mode == uint32(program.RO_PE_LEADING) {
 		return compileRoPELeading(op, i, bufs, pool, [3]uint32{(totalThreads + 127) / 128, ropeGridY, 1}, rotDim)
@@ -121,11 +122,11 @@ func compileRoPELeading(op program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 			return nil, 0, fmt.Errorf("CompileProgram: OP_RO_PE_ROTATE at index %d rotates by three-axis positions and needs bufs.MRoPEPositions", i)
 		}
 	}
-	nHeads, nKVHeads, headDim := uint32(op.DimN), uint32(op.DimM), uint32(op.DimK)
+	nHeads, nKVHeads, headDim := intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimK)
 	return []plannedCmd{{
 		kernel: backend.KERNEL_ROPE_LEADING,
 		grid:   grid, tg: [3]uint32{128, 1, 1},
-		bufArgs: []backend.DevicePtr{actF(bufs, op.OutOffset, int32(nHeads*headDim)), actF(bufs, op.InAOffset, int32(nKVHeads*headDim)), bufs.State},
+		bufArgs: []backend.DevicePtr{actF(bufs, op.OutOffset, intconv.Wrap[int32](nHeads*headDim)), actF(bufs, op.InAOffset, intconv.Wrap[int32](nKVHeads*headDim)), bufs.State},
 		constOffsets: []int64{
 			pool.add(nHeads), pool.add(nKVHeads), pool.add(headDim), pool.add(rotDim), pool.add(op.ScalarParam1),
 			pool.add(boolU32(op.Flags&program.RO_PE_BATCHED_DECODE_BIT != 0)), pool.add(axisRows), pool.add(pairsH), pool.add(pairsW),
@@ -139,9 +140,9 @@ func compileRoPELeading(op program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 // and reports how many micro-ops it consumed.
 func compileKVStore(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	nKVHeads := uint32(op.DimM)
-	headDim := uint32(op.DimK)
-	kvElems := int32(nKVHeads * headDim)
+	nKVHeads := intconv.Wrap[uint32](op.DimM)
+	headDim := intconv.Wrap[uint32](op.DimK)
+	kvElems := intconv.Wrap[int32](nKVHeads * headDim)
 	if bufs.KVQuant != nil {
 		if headDim%32 != 0 {
 			return nil, 0, fmt.Errorf("CompileProgram: OP_KV_STORE at index %d: a quantized KV pool needs headDim %% 32 == 0, got %d", i, headDim)
@@ -185,14 +186,14 @@ const flashDecodeMaxHeadDim = 512
 // and reports how many micro-ops it consumed.
 func compileFlashAttention(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	nHeads := uint32(op.DimN)
-	nKVHeads := uint32(op.DimM)
-	headDim := uint32(op.DimK)
-	qElems := int32(nHeads * headDim)
+	nHeads := intconv.Wrap[uint32](op.DimN)
+	nKVHeads := intconv.Wrap[uint32](op.DimM)
+	headDim := intconv.Wrap[uint32](op.DimK)
+	qElems := intconv.Wrap[int32](nHeads * headDim)
 	windowSize := op.Flags & 0xFFFFF
 	ring := op.Pad[1]
-	scratchFloats := int32(nHeads * flashMaxSplits * (headDim + 2))
-	flashGroups := uint32(driver.CoreCount())
+	scratchFloats := intconv.Wrap[int32](nHeads * flashMaxSplits * (headDim + 2))
+	flashGroups := intconv.To[uint32](driver.CoreCount())
 	if flashGroups == 0 {
 		flashGroups = 16
 	}
@@ -279,7 +280,7 @@ func compileFlashAttention(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 				constOffsets: []int64{
 					pool.add(batchN), pool.add(nHeads), pool.add(nKVHeads), pool.add(headDim),
 					pool.add(windowSize), pool.add(op.ScalarParam1), pool.add(op.ScalarParam2), pool.add(ring),
-					pool.add(uint32(bufs.RowsPerSeq)),
+					pool.add(intconv.To[uint32](bufs.RowsPerSeq)),
 				},
 				trailingBufArgs: []backend.DevicePtr{bufs.SeqPos},
 				barrierAfter:    true,
@@ -309,7 +310,7 @@ func compileFlashAttention(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 // kernel (which writes the final output in the partial op and leaves the merge op empty).
 func flashTiledPath(driver backend.GPUDriver, bufs PlannedBuffers, batchN, headDim uint32, sink bool) bool {
 	if h, ok := driver.(interface{ FlashPrefillWMMA() bool }); ok && h.FlashPrefillWMMA() && bufs.RowsPerSeq >= 16 && bufs.RowsPerSeq%16 == 0 &&
-		batchN%uint32(bufs.RowsPerSeq) == 0 && headDim%16 == 0 && headDim <= 512 &&
+		batchN%intconv.To[uint32](bufs.RowsPerSeq) == 0 && headDim%16 == 0 && headDim <= 512 &&
 		(!sink || backend.SinkPrefillSupported(int(headDim))) {
 		return true
 	}
@@ -380,7 +381,7 @@ func compileFlashRelBias(op program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 	if nRel < 1 || nRel > 32 || extent < 1 {
 		return nil, 0, fmt.Errorf("CompileProgram: relative-bias OP_FLASH_ATTENTION at index %d has width %d / extent %d", i, nRel, extent)
 	}
-	rowHeads := int32(batchN * nHeads)
+	rowHeads := intconv.Wrap[int32](batchN * nHeads)
 	if op.Flags&program.FLASH_SPLIT_MERGE_BIT != 0 {
 		return []plannedCmd{{
 			kernel: backend.KERNEL_FLASH_DECODE_MERGE_RSINK, grid: grid, tg: tg,

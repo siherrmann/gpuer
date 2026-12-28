@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/core/graph"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // StreamOpts configures streaming placement (LDG / Fennel style, with optional restreaming).
@@ -100,7 +101,7 @@ func (o *Online) place(v int32) {
 				o.open = len(o.used) - 1
 				o.Opened++
 			}
-			best = int32(o.open)
+			best = intconv.To[int32](o.open)
 		}
 	}
 	if o.pg[v] >= 0 && o.pg[v] != best {
@@ -118,7 +119,7 @@ func (o *Online) Repair(lo, hi int) int64 {
 	m0 := o.Moves
 	for v := lo; v < hi; v++ {
 		if o.pg[v] >= 0 {
-			o.place(int32(v))
+			o.place(intconv.To[int32](v))
 		}
 	}
 	return o.Moves - m0
@@ -143,10 +144,10 @@ func SubGraph(g *graph.Graph, lo, hi int) *graph.Graph {
 	n := hi - lo
 	out := &graph.Graph{Off: make([]int64, n+1)}
 	for u := lo; u < hi; u++ {
-		to, w := g.Row(int32(u))
+		to, w := g.Row(intconv.To[int32](u))
 		for i, v := range to {
 			if int(v) >= lo && int(v) < hi {
-				out.To = append(out.To, v-int32(lo))
+				out.To = append(out.To, v-intconv.To[int32](lo))
 				out.W = append(out.W, w[i])
 			}
 		}
@@ -207,7 +208,7 @@ func (o *OnlineLabel) Insert(v int32) {
 	p, ok := o.open[best]
 	if !ok || o.used[p]+s > o.capB {
 		o.used = append(o.used, 0)
-		p = int32(len(o.used) - 1)
+		p = intconv.To[int32](len(o.used) - 1)
 		o.open[best] = p
 	}
 	o.label[v], o.pg[v] = best, p

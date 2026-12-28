@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 var _ backend.RoundSampler = (*MathEngineBase)(nil)
@@ -25,5 +26,5 @@ func (e *MathEngineBase) SampleRound(ctx backend.DriverContext, a backend.Sample
 	}
 	return e.Driver.LaunchKernel(fn, a.Rows, 1, 1, 256, 1, 1, 0, ctx.Stream,
 		a.TopV, a.TopI, a.Meta, a.Tree, a.Hist, a.GramScores, a.GramIdx, a.Out,
-		int32(a.Tile), int32(a.K), int32(a.HistCap), int32(a.GramWidth), uint32(a.Seed), uint32(a.Seed>>32))
+		int32(a.Tile), int32(a.K), intconv.To[int32](a.HistCap), intconv.To[int32](a.GramWidth), intconv.Wrap[uint32](a.Seed), uint32(a.Seed>>32))
 }

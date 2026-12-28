@@ -26,7 +26,7 @@ func OpenDirect(path string) (*os.File, error) {
 // AlignedBuf returns an n-byte slice whose address is 4 KiB aligned.
 func AlignedBuf(n int) []byte {
 	b := make([]byte, n+4096)
-	off := int(uintptr(unsafe.Pointer(&b[0])) & 4095)
+	off := int(uintptr(unsafe.Pointer(&b[0])) & 4095) // #nosec G103 -- only the address is read, to align the buffer
 	if off != 0 {
 		off = 4096 - off
 	}

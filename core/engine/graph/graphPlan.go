@@ -3,6 +3,8 @@ package graph
 import (
 	"fmt"
 	"sort"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -166,7 +168,7 @@ func (p *TensorPlanner) Offset(id TensorID) uint64 {
 	if !p.planned {
 		panic("TensorPlanner: Offset before Plan")
 	}
-	return uint64(p.tensors[id].offset)
+	return intconv.To[uint64](p.tensors[id].offset)
 }
 
 // TotalFloats is the size of the activation pool the plan needs.

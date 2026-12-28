@@ -118,7 +118,7 @@ func moeTierExpertGEMV(qt backend.QuantType, x []float32, table []byte, counts, 
 			if n == 0 {
 				continue
 			}
-			unit := unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&table[e*8]))), backend.MOE_TIER_HEADER_BYTES)
+			unit := unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&table[e*8]))), backend.MOE_TIER_HEADER_BYTES) // #nosec G103 -- the table holds the addresses of the expert blocks, which stay pinned while a kernel runs
 			hdr := func(i int) int { return int(binenc.LittleEndian.Uint32(unit[4*i:])) }
 			fmtIdx, off := 0, backend.MOE_TIER_HEADER_BYTES
 			if !gateUp {
@@ -127,11 +127,11 @@ func moeTierExpertGEMV(qt backend.QuantType, x []float32, table []byte, counts, 
 			if backend.QuantType(hdr(fmtIdx)) != qt {
 				continue
 			}
-			base := unsafe.Pointer(unsafe.SliceData(unit))
-			w0 := unsafe.Slice((*byte)(unsafe.Add(base, off+row*rowBytes)), rowBytes)
+			base := unsafe.Pointer(unsafe.SliceData(unit))                            // #nosec G103 -- the row lies inside the expert block whose layout the header states
+			w0 := unsafe.Slice((*byte)(unsafe.Add(base, off+row*rowBytes)), rowBytes) // #nosec G103 -- the row lies inside the expert block whose layout the header states
 			moeTierDequant(qt, w0, wg, inDim)
 			if gateUp {
-				moeTierDequant(qt, unsafe.Slice((*byte)(unsafe.Add(base, hdr(2)+row*rowBytes)), rowBytes), wu, inDim)
+				moeTierDequant(qt, unsafe.Slice((*byte)(unsafe.Add(base, hdr(2)+row*rowBytes)), rowBytes), wu, inDim) // #nosec G103 -- the row lies inside the expert block whose layout the header states
 			}
 			for i := 0; i < n; i++ {
 				pair := int(pairs[e*nTok+i])

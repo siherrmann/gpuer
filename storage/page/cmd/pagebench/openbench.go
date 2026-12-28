@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/page"
 )
 
@@ -15,7 +16,7 @@ import (
 // open time, first lookup (cold segment map + page, unbuffered) and the median / p99 of random cold lookups.
 func openbench(n int, dir string, pageKiB int) {
 	pb := pageKiB << 10
-	rng := rand.New(rand.NewSource(1))
+	rng := rand.New(rand.NewSource(1)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	size := make([]uint32, n)
 	sz12 := make([]uint32, n)
 	var tot int64
@@ -34,11 +35,11 @@ func openbench(n int, dir string, pageKiB int) {
 	fmt.Printf("n=%d nodes, %.1f GiB of records, %d pages of %d KiB, written in %.1fs\n", n, float64(tot)/(1<<30), l.NPages, pageKiB, time.Since(t0).Seconds())
 	defer func() {
 		for _, e := range []string{".pages", ".map", ".top"} {
-			os.Remove(path + e)
+			_ = os.Remove(path + e)
 		}
 	}()
 	if f0, err := page.OpenFile(path, true); err == nil { // first open right after the write pays for the OS flushing dirty pages
-		f0.Close()
+		_ = f0.Close()
 	}
 	time.Sleep(3 * time.Second)
 	t1 := time.Now()
@@ -50,13 +51,13 @@ func openbench(n int, dir string, pageKiB int) {
 	fmt.Printf("open (top directory only): %.3f ms\n", float64(time.Since(t1).Microseconds())/1000)
 	pbuf := page.AlignedBuf(pb)
 	t2 := time.Now()
-	if _, err := f.Get(int32(rng.Intn(n)), pbuf); err != nil {
+	if _, err := f.Get(intconv.To[int32](rng.Intn(n)), pbuf); err != nil {
 		panic(err)
 	}
 	fmt.Printf("first lookup (segment map 4 MiB + page, cold): %.2f ms\n", float64(time.Since(t2).Microseconds())/1000)
 	var lat []float64
 	for i := 0; i < 3000; i++ {
-		v := int32(rng.Intn(n))
+		v := intconv.To[int32](rng.Intn(n))
 		t := time.Now()
 		if _, err := f.Get(v, pbuf); err != nil {
 			panic(err)
@@ -68,7 +69,7 @@ func openbench(n int, dir string, pageKiB int) {
 	// throughput of a batch of 3000 lookups for a stable mean
 	t3 := time.Now()
 	for i := 0; i < 3000; i++ {
-		_, _ = f.Get(int32(rng.Intn(n)), pbuf)
+		_, _ = f.Get(intconv.To[int32](rng.Intn(n)), pbuf)
 	}
 	fmt.Printf("3000 random lookups: %.1f us each (batch mean)\n", float64(time.Since(t3).Microseconds())/3000)
 }

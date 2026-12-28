@@ -5,6 +5,8 @@ import (
 	"os"
 	"sort"
 	"sync"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 type tenant struct {
@@ -173,7 +175,7 @@ func (ix *Index) SetLogging(tenantName string, on bool) {
 func toU32(in []int32) []uint32 {
 	out := make([]uint32, len(in))
 	for i, v := range in {
-		out[i] = uint32(v)
+		out[i] = intconv.Wrap[uint32](v)
 	}
 	return out
 }
@@ -235,7 +237,7 @@ func (ix *Index) Ingest(tenantName string, doc []int32) {
 func (ix *Index) IngestFiles(tenantName string, paths []string, tokenize func(string) ([]int32, error)) (int, error) {
 	total := 0
 	for _, p := range paths {
-		b, err := os.ReadFile(p)
+		b, err := os.ReadFile(p) // #nosec G304 -- the caller names the file
 		if err != nil {
 			return total, err
 		}

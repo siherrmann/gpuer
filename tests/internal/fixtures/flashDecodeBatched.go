@@ -3,9 +3,10 @@ package fixtures
 import (
 	"math"
 	"testing"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/tests/harness"
 
 	"github.com/stretchr/testify/require"
@@ -45,12 +46,12 @@ func MkBatchedInputs(s BatchedShape, B int) (qData, kvData []byte) {
 	qN := int(s.QElems(B))
 	kvN := B * int(s.KvSeq())
 	qData = make([]byte, qN*4)
-	qf := unsafe.Slice((*float32)(unsafe.Pointer(&qData[0])), qN)
+	qf := membytes.As[float32](qData)[:qN]
 	for i := range qf {
 		qf[i] = float32(0.15 * math.Tanh(float64(i%23-11)*0.19))
 	}
 	kvData = make([]byte, 2*kvN*4)
-	kvf := unsafe.Slice((*float32)(unsafe.Pointer(&kvData[0])), 2*kvN)
+	kvf := membytes.As[float32](kvData)[:2*kvN]
 	for i := range kvf {
 		x := float64(i%41-20)*0.11 + float64((i/41)%9-4)*0.03
 		kvf[i] = float32(0.12 * math.Tanh(x))
@@ -63,7 +64,7 @@ func MkC(tb testing.TB, bh *harness.Raw, v uint32) backend.DevicePtr {
 	tb.Helper()
 	p, err := bh.D.Alloc(4)
 	require.NoError(tb, err)
-	require.NoError(tb, bh.D.MemcpyH2D(p, unsafe.Slice((*byte)(unsafe.Pointer(&v)), 4)))
+	require.NoError(tb, bh.D.MemcpyH2D(p, membytes.OfValue(&v)))
 	return p
 }
 
@@ -72,13 +73,13 @@ func MkCF(tb testing.TB, bh *harness.Raw, v float32) backend.DevicePtr {
 	tb.Helper()
 	p, err := bh.D.Alloc(4)
 	require.NoError(tb, err)
-	require.NoError(tb, bh.D.MemcpyH2D(p, unsafe.Slice((*byte)(unsafe.Pointer(&v)), 4)))
+	require.NoError(tb, bh.D.MemcpyH2D(p, membytes.OfValue(&v)))
 	return p
 }
 
 // FlashGridTG returns the grid and threadgroup size flash-decode kernels launch with on bh.
 func FlashGridTG(bh *harness.Raw) (grid, tg [3]uint32) {
-	g := uint32(bh.D.CoreCount())
+	g := intconv.To[uint32](bh.D.CoreCount())
 	if g == 0 {
 		g = 16
 	}

@@ -11,6 +11,8 @@ package tree
 
 import (
 	"sort"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Node is one drafted token.
@@ -52,7 +54,7 @@ func (b *Builder) Add(path []int32, w float32) {
 		m := b.kids[cur+1]
 		idx, ok := m[tok]
 		if !ok {
-			idx = int32(len(b.nodes))
+			idx = intconv.To[int32](len(b.nodes))
 			b.nodes = append(b.nodes, Node{Token: tok, Parent: cur})
 			b.kids = append(b.kids, map[int32]int32{})
 			m[tok] = idx
@@ -123,7 +125,7 @@ func (t *Tree) compactCopy(keep []bool) *Tree {
 		if p >= 0 {
 			p = remap[p]
 		}
-		remap[i] = int32(len(out.Nodes))
+		remap[i] = intconv.To[int32](len(out.Nodes))
 		out.Nodes = append(out.Nodes, Node{Token: nd.Token, Parent: p, Weight: nd.Weight})
 	}
 	return out
@@ -181,7 +183,7 @@ func Merge(budget int, trees ...*Tree) *Tree {
 			}
 			j, ok := idx[key{p, nd.Token}]
 			if !ok {
-				j = int32(len(out.Nodes))
+				j = intconv.To[int32](len(out.Nodes))
 				out.Nodes = append(out.Nodes, Node{Token: nd.Token, Parent: p})
 				idx[key{p, nd.Token}] = j
 			}

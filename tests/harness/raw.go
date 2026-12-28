@@ -3,13 +3,13 @@ package harness
 import (
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // Groups returns the threadgroup/grid-group count benchmarks and chained
@@ -96,11 +96,11 @@ func IntsBytes(v []int32) []byte {
 	if len(v) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), len(v)*4)
+	return membytes.Of(v)
 }
 
 func FloatBytes(v []float32) []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), len(v)*4)
+	return membytes.Of(v)
 }
 
 // Close releases the stream, runner and GPU handle. Safe to defer.
@@ -109,7 +109,7 @@ func (r *Raw) Close() {
 		_ = r.D.DestroyStream(r.Ctx.Stream)
 	}
 	if r.RT != nil {
-		r.RT.Close()
+		_ = r.RT.Close()
 	}
 	if r.gp != nil {
 		_ = r.gp.Close()

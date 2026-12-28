@@ -3,9 +3,10 @@ package math
 import (
 	"fmt"
 	"sync"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/platform/cpu"
 )
 
@@ -62,13 +63,13 @@ func (e *MathEngine) KVTreeCompact(ctx backend.DriverContext, kv, table, moves b
 				fail(fmt.Errorf("kv_tree_compact: row %d has %d moves, max %d", row, nMoves, maxMoves))
 				return
 			}
-			nKV, hd, headSlots, ring := int(ent[1]), int(ent[2]), uint64(ent[3]), int(ent[4])
+			nKV, hd, headSlots, ring := int(ent[1]), int(ent[2]), intconv.To[uint64](ent[3]), int(ent[4])
 			// element geometry: an fp32 slot is hd words; a quantized slot is hd/32 blocks
-			slotWords, off := uint64(hd), uint64(ent[0])
+			slotWords, off := intconv.To[uint64](hd), intconv.To[uint64](ent[0])
 			if blockBytes > 0 {
-				slotWords, off = (uint64(hd)/32)*wpb, (uint64(ent[0])/32)*wpb
+				slotWords, off = (intconv.To[uint64](hd)/32)*wpb, (intconv.To[uint64](ent[0])/32)*wpb
 			}
-			base := uint64(row)*rowStride + off
+			base := intconv.To[uint64](row)*rowStride + off
 			for h := 0; h < nKV; h++ {
 				head := base + uint64(h)*headSlots*slotWords
 				for j := 0; j < nMoves; j++ {
@@ -79,7 +80,7 @@ func (e *MathEngine) KVTreeCompact(ctx backend.DriverContext, kv, table, moves b
 					if ring > 0 {
 						src, dst = src%ring, dst%ring
 					}
-					s0, d0 := head+uint64(src)*slotWords, head+uint64(dst)*slotWords
+					s0, d0 := head+intconv.To[uint64](src)*slotWords, head+intconv.To[uint64](dst)*slotWords
 					if s0+slotWords > uint64(len(words)) || d0+slotWords > uint64(len(words)) {
 						fail(fmt.Errorf("kv_tree_compact: region %d row %d move %d->%d is outside the KV pool", reg, row, src, dst))
 						return
@@ -98,7 +99,7 @@ func cpuWords(p backend.DevicePtr) []uint32 {
 		return nil
 	}
 	b := d.Bytes()
-	return unsafe.Slice((*uint32)(unsafe.Pointer(&b[0])), len(b)/4)
+	return membytes.As[uint32](b)
 }
 
 func cpuInt64s(p backend.DevicePtr) []int64 {
@@ -107,5 +108,5 @@ func cpuInt64s(p backend.DevicePtr) []int64 {
 		return nil
 	}
 	b := d.Bytes()
-	return unsafe.Slice((*int64)(unsafe.Pointer(&b[0])), len(b)/8)
+	return membytes.As[int64](b)
 }

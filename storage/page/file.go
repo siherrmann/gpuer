@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"sync"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // File is a read-only paged record store: data pages of PageBytes holding node records, plus a two-level
@@ -28,7 +30,7 @@ type File struct {
 // WriteFile writes the layout of nodes with record(v) as payload. Pages must hold the records (records larger than
 // a page are rejected). It streams page by page.
 func WriteFile(path string, l Layout, pageBytes, segNodes int, record func(v int32) []byte) error {
-	pf, err := os.Create(path + ".pages")
+	pf, err := os.Create(path + ".pages") // #nosec G304 -- the caller names the file
 	if err != nil {
 		return err
 	}
@@ -57,7 +59,7 @@ func WriteFile(path string, l Layout, pageBytes, segNodes int, record func(v int
 			e := 2 + k*12
 			binary.LittleEndian.PutUint32(buf[e:], uint32(v))
 			binary.LittleEndian.PutUint32(buf[e+4:], uint32(off))
-			binary.LittleEndian.PutUint32(buf[e+8:], uint32(len(rec)))
+			binary.LittleEndian.PutUint32(buf[e+8:], intconv.To[uint32](len(rec)))
 			copy(buf[off:], rec)
 			off += len(rec)
 		}
@@ -66,7 +68,7 @@ func WriteFile(path string, l Layout, pageBytes, segNodes int, record func(v int
 		}
 		i = j
 	}
-	mf, err := os.Create(path + ".map")
+	mf, err := os.Create(path + ".map") // #nosec G304 -- the caller names the file
 	if err != nil {
 		return err
 	}
@@ -86,12 +88,15 @@ func WriteFile(path string, l Layout, pageBytes, segNodes int, record func(v int
 			return err
 		}
 	}
+	if err := errors.Join(pf.Close(), mf.Close()); err != nil {
+		return err
+	}
 	top := make([]byte, 24)
-	binary.LittleEndian.PutUint32(top, uint32(pageBytes))
-	binary.LittleEndian.PutUint32(top[4:], uint32(segNodes))
+	binary.LittleEndian.PutUint32(top, intconv.To[uint32](pageBytes))
+	binary.LittleEndian.PutUint32(top[4:], intconv.To[uint32](segNodes))
 	binary.LittleEndian.PutUint64(top[8:], uint64(n))
-	binary.LittleEndian.PutUint64(top[16:], uint64(l.NPages))
-	return os.WriteFile(path+".top", top, 0o644)
+	binary.LittleEndian.PutUint64(top[16:], intconv.To[uint64](l.NPages))
+	return os.WriteFile(path+".top", top, 0o600)
 }
 
 // maxSegMapBytes bounds the segment map one PageOf call allocates. The nodes per
@@ -102,7 +107,7 @@ const maxSegMapBytes = 64 << 20
 
 // OpenFile opens a File. direct selects unbuffered reads of the page file (Windows).
 func OpenFile(path string, direct bool) (*File, error) {
-	top, err := os.ReadFile(path + ".top")
+	top, err := os.ReadFile(path + ".top") // #nosec G304 -- the caller names the file
 	if err != nil || len(top) < 24 {
 		return nil, errors.New("page: bad top file")
 	}
@@ -117,20 +122,20 @@ func OpenFile(path string, direct bool) (*File, error) {
 	if direct {
 		f.pages, err = OpenDirect(path + ".pages")
 	} else {
-		f.pages, err = os.Open(path + ".pages")
+		f.pages, err = os.Open(path + ".pages") // #nosec G304 -- the caller names the file
 	}
 	if err != nil {
 		return nil, err
 	}
-	if f.mp, err = os.Open(path + ".map"); err != nil {
-		f.pages.Close()
+	if f.mp, err = os.Open(path + ".map"); err != nil { // #nosec G304 -- the caller names the file
+		_ = f.pages.Close()
 		return nil, err
 	}
 	return f, nil
 }
 
 // Close closes the files.
-func (f *File) Close() error { f.mp.Close(); return f.pages.Close() }
+func (f *File) Close() error { return errors.Join(f.mp.Close(), f.pages.Close()) }
 
 // PageOf returns the page of node v (loads the segment map on first use).
 func (f *File) PageOf(v int32) (int, error) {

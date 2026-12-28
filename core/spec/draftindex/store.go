@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/seglog"
 )
 
@@ -59,7 +60,7 @@ func openStore(opts Options) (*store, error) {
 		return nil, err
 	}
 	if st.meta, err = seglog.Open(filepath.Join(opts.Dir, "meta"), seglog.Options{SegmentBytes: 64 << 20, Align: 512}); err != nil {
-		st.data.Close()
+		_ = st.data.Close()
 		return nil, err
 	}
 	st.pc = newPageCache(opts.PageCachePages)
@@ -144,8 +145,8 @@ func (s *Segment) encodeSamples() []byte {
 	ns := len(s.samLen)
 	pad := (4 - ns%4) % 4
 	b := make([]byte, 8+ns+pad+len(s.samples)*4)
-	binary.LittleEndian.PutUint32(b[0:], uint32(ns))
-	binary.LittleEndian.PutUint32(b[4:], uint32(s.N))
+	binary.LittleEndian.PutUint32(b[0:], intconv.To[uint32](ns))
+	binary.LittleEndian.PutUint32(b[4:], intconv.To[uint32](s.N))
 	copy(b[8:], s.samLen)
 	copy(b[8+ns+pad:], u32Bytes(s.samples))
 	return b

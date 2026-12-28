@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // Params are the learnable scalars of the head.
@@ -91,14 +92,14 @@ func f32b(x []float32) []byte {
 	if len(x) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&x[0])), len(x)*4)
+	return membytes.Of(x)
 }
 
 func i32b(x []int32) []byte {
 	if len(x) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&x[0])), len(x)*4)
+	return membytes.Of(x)
 }
 
 // New creates an empty head on the given device.
@@ -142,7 +143,7 @@ func New(drv backend.GPUDriver, eng backend.MathEngine, cfg Config) (*TwoScale, 
 	if h.ones, err = h.up(one); err != nil {
 		return nil, err
 	}
-	rng := rand.New(rand.NewSource(cfg.Seed))
+	rng := rand.New(rand.NewSource(cfg.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	om := make([]float32, cfg.Dp*h.d)
 	for i := range om {
 		om[i] = float32(rng.NormFloat64())
@@ -316,9 +317,9 @@ func (h *TwoScale) Fingerprint() [32]byte {
 	hs := sha256.New()
 	var b [8]byte
 	put := func(v uint64) { binary.LittleEndian.PutUint64(b[:], v); hs.Write(b[:]) }
-	put(uint64(h.d))
-	put(uint64(h.cfg.Dp))
-	put(uint64(h.cfg.Seed))
+	put(intconv.To[uint64](h.d))
+	put(intconv.To[uint64](h.cfg.Dp))
+	put(intconv.Wrap[uint64](h.cfg.Seed))
 	put(uint64(math.Float32bits(h.cfg.KbC)))
 	hs.Write(f32b(h.muHost))
 	var out [32]byte
@@ -529,7 +530,7 @@ func (h *TwoScale) appendUnit(ctx backend.DriverContext, unit backend.DevicePtr,
 		w[i] = 1
 		id := h.hDictIdx[t]
 		if id == 0 {
-			id = int32(len(h.dictTok))
+			id = intconv.To[int32](len(h.dictTok))
 			h.hDictIdx[t] = id
 			h.dictTok = append(h.dictTok, t)
 			changed = true

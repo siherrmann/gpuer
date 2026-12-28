@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/rand"
 	"testing"
 	"unsafe"
@@ -268,6 +269,36 @@ func TestOpenRun(t *testing.T) {
 		require.NoError(t, WriteFileSync(fsys, "/ver", cp))
 		_, err := OpenRun(mustOpen(t, fsys, "/ver"))
 		assert.ErrorContains(t, err, "not supported")
+	})
+
+	t.Run("refuses offsets that point outside the file", func(t *testing.T) {
+		fsys := NewMemFS()
+		raw := rawRun(t, fsys, 10, 0)
+		for _, field := range []int{24, 36} { // the offsets of the index and of the head
+			for _, off := range []uint64{math.MaxInt64 - 3, math.MaxUint64} {
+				cp := append([]byte(nil), raw...)
+				foot := cp[len(cp)-footerSize:]
+				binary.LittleEndian.PutUint64(foot[field:], off)
+				binary.LittleEndian.PutUint32(foot[footerSize-4:], crc32Checksum(foot[:footerSize-4]))
+				require.NoError(t, WriteFileSync(fsys, "/off", cp))
+				_, err := OpenRun(mustOpen(t, fsys, "/off"))
+				assert.ErrorContains(t, err, "footer offsets")
+			}
+		}
+	})
+
+	t.Run("refuses a key length that wraps around", func(t *testing.T) {
+		fsys := NewMemFS()
+		raw := rawRun(t, fsys, 10, 0)
+		foot := raw[len(raw)-footerSize:]
+		off, n := binary.LittleEndian.Uint64(foot[24:]), uint64(binary.LittleEndian.Uint32(foot[32:]))
+		ix := raw[off : off+n]
+		require.Greater(t, len(ix), binary.MaxVarintLen64+12)
+		binary.PutUvarint(ix, math.MaxUint64-3)
+		binary.LittleEndian.PutUint32(ix[len(ix)-4:], crc32Checksum(ix[:len(ix)-4]))
+		require.NoError(t, WriteFileSync(fsys, "/len", raw))
+		_, err := OpenRun(mustOpen(t, fsys, "/len"))
+		assert.ErrorIs(t, err, ErrCorrupt)
 	})
 
 	t.Run("opens a run with a damaged data block: only that block is bad", func(t *testing.T) {

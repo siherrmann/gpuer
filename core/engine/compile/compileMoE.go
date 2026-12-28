@@ -6,6 +6,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileMoE.go: CompileProgram's mixture-of-experts opcodes -- program.OP_MOE_ROUTE,
@@ -14,10 +15,10 @@ import (
 
 func moeScratchPtrs(bufs PlannedBuffers, base uint64, nTok, topK int) (ids, wts, counts, pairs, active, nActive backend.DevicePtr) {
 	l := program.MoEScratchLayout(nTok, topK)
-	ids = actF(bufs, base+l.Ids, int32(nTok*topK))
-	wts = actF(bufs, base+l.Wts, int32(nTok*topK))
+	ids = actF(bufs, base+l.Ids, intconv.To[int32](nTok*topK))
+	wts = actF(bufs, base+l.Wts, intconv.To[int32](nTok*topK))
 	counts = actF(bufs, base+l.Counts, program.MoEMaxExperts)
-	pairs = actF(bufs, base+l.Pairs, int32(program.MoEMaxExperts*nTok))
+	pairs = actF(bufs, base+l.Pairs, intconv.To[int32](program.MoEMaxExperts*nTok))
 	active = actF(bufs, base+l.Active, program.MoEMaxExperts)
 	nActive = actF(bufs, base+l.NActive, 1)
 	return
@@ -45,11 +46,11 @@ func compileMoERoute(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 		}
 		pre = []plannedCmd{{
 			kernel: backend.KERNEL_MOE_ROUTER_LOGITS,
-			grid:   [3]uint32{uint32((nExperts + 3) / 4), uint32((nTok + 15) / 16), 1}, tg: [3]uint32{128, 1, 1},
+			grid:   [3]uint32{intconv.To[uint32]((nExperts + 3) / 4), intconv.To[uint32]((nTok + 15) / 16), 1}, tg: [3]uint32{128, 1, 1},
 			bufArgs: []backend.DevicePtr{
-				actF(bufs, op.InBOffset, int32(nTok*hidden)), wByte(bufs, op.AuxOffset, uint32(nExperts*hidden*4)), actF(bufs, op.InAOffset, int32(nTok*nExperts)),
+				actF(bufs, op.InBOffset, intconv.To[int32](nTok*hidden)), wByte(bufs, op.AuxOffset, intconv.To[uint32](nExperts*hidden*4)), actF(bufs, op.InAOffset, intconv.To[int32](nTok*nExperts)),
 			},
-			constOffsets: []int64{pool.add(uint32(nTok)), pool.add(uint32(hidden)), pool.add(uint32(nExperts))},
+			constOffsets: []int64{pool.add(intconv.To[uint32](nTok)), pool.add(intconv.To[uint32](hidden)), pool.add(intconv.To[uint32](nExperts))},
 			barrierAfter: true,
 		}}
 	}
@@ -60,9 +61,9 @@ func compileMoERoute(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 	route := plannedCmd{
 		kernel: plain,
 		grid:   [3]uint32{1, 1, 1}, tg: [3]uint32{threads, 1, 1},
-		bufArgs: []backend.DevicePtr{actF(bufs, op.InAOffset, int32(nTok*nExperts)), ids, wts, counts, pairs, active, nActive, usage},
+		bufArgs: []backend.DevicePtr{actF(bufs, op.InAOffset, intconv.To[int32](nTok*nExperts)), ids, wts, counts, pairs, active, nActive, usage},
 		constOffsets: []int64{
-			pool.add(uint32(nTok)), pool.add(uint32(nExperts)), pool.add(uint32(topK)), pool.add(op.Flags & 3), pool.add(op.ScalarParam1),
+			pool.add(intconv.To[uint32](nTok)), pool.add(intconv.To[uint32](nExperts)), pool.add(uint32(topK)), pool.add(op.Flags & 3), pool.add(op.ScalarParam1),
 		},
 		barrierAfter: true,
 	}
@@ -71,7 +72,7 @@ func compileMoERoute(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 			return nil, 0, fmt.Errorf("CompileProgram: OP_MOE_ROUTE at index %d: the selection bias needs sigmoid scores", i)
 		}
 		route.kernel = biased
-		route.bufArgs = append(route.bufArgs, wByte(bufs, program.Join64(op.Pad[2], op.Pad[3]), uint32(nExperts*4)))
+		route.bufArgs = append(route.bufArgs, wByte(bufs, program.Join64(op.Pad[2], op.Pad[3]), intconv.To[uint32](nExperts*4)))
 	}
 	return append(pre, route), 1, nil
 }
@@ -155,28 +156,28 @@ func compileMoEExpert(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 	maxActive := min(perLayer, nTok*topK)
 	const rowsPerBlock = 4 // 2 virtual simdgroups x NR=2 rows
 	kernel := backend.MoEExpertKernel(projection, false, qt)
-	grid, tgSize := [3]uint32{uint32((outDim + rowsPerBlock - 1) / rowsPerBlock), uint32(maxActive), 1}, uint32(64)
+	grid, tgSize := [3]uint32{intconv.To[uint32]((outDim + rowsPerBlock - 1) / rowsPerBlock), intconv.To[uint32](maxActive), 1}, uint32(64)
 	// Prefill forms, by what the backend has: the grouped GEMM (Metal) or the matrix-unit GEMM (ROCm, CUDA).
 	if h, ok := driver.(interface{ MoEGroupedQ41() bool }); ok && h.MoEGroupedQ41() && qt == backend.QUANT_Q_4_1 {
 		if gk, use := moeGroupedKernel(projection, nTok, topK, inDim, outDim, perLayer); use {
 			kernel = gk
-			grid = [3]uint32{uint32((outDim + backend.MoEGroupedRowsPerBlock - 1) / backend.MoEGroupedRowsPerBlock), uint32(maxActive), 1}
+			grid = [3]uint32{intconv.To[uint32]((outDim + backend.MoEGroupedRowsPerBlock - 1) / backend.MoEGroupedRowsPerBlock), intconv.To[uint32](maxActive), 1}
 			tgSize = backend.MoEGroupedThreads
 		}
 	}
 	if h, ok := driver.(interface{ MoEWMMA() bool }); ok && h.MoEWMMA() && bufs.RowsPerSeq >= moeWMMARowsPerSeq && bufs.RowsPerSeq%moeWMMARowsPerSeq == 0 {
 		// expert-major: a block is an expert, 64 output rows and up to 128 of its pairs
 		kernel = backend.MoEExpertKernel(projection, true, qt)
-		grid, tgSize = [3]uint32{uint32((outDim + 63) / 64), uint32((nTok + 127) / 128), uint32(maxActive)}, 256
+		grid, tgSize = [3]uint32{intconv.To[uint32]((outDim + 63) / 64), intconv.To[uint32]((nTok + 127) / 128), intconv.To[uint32](maxActive)}, 256
 	}
 	return []plannedCmd{{
 		kernel: kernel,
 		grid:   grid, tg: [3]uint32{tgSize, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(xRows*inDim)), bufs.MoETable.Offset(int64(layer)*int64(perLayer)*8, int64(perLayer)*8),
-			counts, pairs, active, nActive, actF(bufs, op.OutOffset, int32(nTok*topK*outDim)),
+			actF(bufs, op.InAOffset, intconv.To[int32](xRows*inDim)), bufs.MoETable.Offset(int64(layer)*int64(perLayer)*8, int64(perLayer)*8),
+			counts, pairs, active, nActive, actF(bufs, op.OutOffset, intconv.To[int32](nTok*topK*outDim)),
 		},
-		constOffsets: moeExpertConsts(pool, uint32(nTok), uint32(inDim), uint32(outDim), uint32(topK), matBytes, activation...),
+		constOffsets: moeExpertConsts(pool, intconv.To[uint32](nTok), intconv.To[uint32](inDim), intconv.To[uint32](outDim), intconv.To[uint32](topK), matBytes, activation...),
 		barrierAfter: true,
 	}}, 1, nil
 }
@@ -205,9 +206,9 @@ func compileMoETier(op program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 		return nil, 0, fmt.Errorf("CompileProgram: MoE expert op at index %d has unsupported geometry for tiered units (in=%d tokens=%d topK=%d experts=%d)", i, inDim, nTok, topK, perLayer)
 	}
 	_, _, counts, pairs, active, nActive := moeScratchPtrs(bufs, op.AuxOffset, nTok, topK)
-	xElems := int32(nTok * topK * inDim)
+	xElems := intconv.To[int32](nTok * topK * inDim)
 	if gateUp {
-		xElems = int32(nTok * inDim)
+		xElems = intconv.To[int32](nTok * inDim)
 	}
 	table := bufs.MoETable.Offset(int64(layer)*int64(perLayer)*8, int64(perLayer)*8)
 	maxActive := min(perLayer, nTok*topK)
@@ -216,18 +217,18 @@ func compileMoETier(op program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 	var cmds []plannedCmd
 	for _, qt := range backend.MoETierFormats {
 		grouped := hasGrouped && moeTierGrouped(gateUp, qt, nTok, topK, perLayer)
-		grid, tg := [3]uint32{uint32((outDim + 3) / 4), uint32(maxActive), 1}, [3]uint32{64, 1, 1}
+		grid, tg := [3]uint32{intconv.To[uint32]((outDim + 3) / 4), intconv.To[uint32](maxActive), 1}, [3]uint32{64, 1, 1}
 		if grouped {
-			grid = [3]uint32{uint32((outDim + backend.MoEGroupedRowsPerBlock - 1) / backend.MoEGroupedRowsPerBlock), uint32(maxActive), 1}
+			grid = [3]uint32{intconv.To[uint32]((outDim + backend.MoEGroupedRowsPerBlock - 1) / backend.MoEGroupedRowsPerBlock), intconv.To[uint32](maxActive), 1}
 			tg = [3]uint32{backend.MoEGroupedThreads, 1, 1}
 		}
 		cmds = append(cmds, plannedCmd{
 			kernel: backend.MoETierExpertKernel(gateUp, grouped, qt),
 			grid:   grid, tg: tg,
 			bufArgs: []backend.DevicePtr{
-				actF(bufs, op.InAOffset, xElems), table, counts, pairs, active, nActive, actF(bufs, op.OutOffset, int32(nTok*topK*outDim)),
+				actF(bufs, op.InAOffset, xElems), table, counts, pairs, active, nActive, actF(bufs, op.OutOffset, intconv.To[int32](nTok*topK*outDim)),
 			},
-			constOffsets: []int64{pool.add(uint32(nTok)), pool.add(uint32(inDim)), pool.add(uint32(outDim)), pool.add(uint32(topK))},
+			constOffsets: []int64{pool.add(intconv.To[uint32](nTok)), pool.add(intconv.To[uint32](inDim)), pool.add(intconv.To[uint32](outDim)), pool.add(intconv.To[uint32](topK))},
 			barrierAfter: true,
 		})
 	}
@@ -257,12 +258,12 @@ func compileMoECombine(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_MOE_COMBINE,
-		grid:   [3]uint32{uint32((hidden + 255) / 256), uint32(nTok), 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.To[uint32]((hidden + 255) / 256), intconv.To[uint32](nTok), 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(nTok*topK*hidden)), wts, actF(bufs, sharedOff, int32(nTok*hidden)),
-			actF(bufs, op.IndexOffset, int32(nTok*hidden)), actF(bufs, op.OutOffset, int32(nTok*hidden)),
+			actF(bufs, op.InAOffset, intconv.To[int32](nTok*topK*hidden)), wts, actF(bufs, sharedOff, intconv.To[int32](nTok*hidden)),
+			actF(bufs, op.IndexOffset, intconv.To[int32](nTok*hidden)), actF(bufs, op.OutOffset, intconv.To[int32](nTok*hidden)),
 		},
-		constOffsets: []int64{pool.add(uint32(nTok)), pool.add(uint32(hidden)), pool.add(uint32(topK)), pool.add(boolU32(hasShared))},
+		constOffsets: []int64{pool.add(intconv.To[uint32](nTok)), pool.add(intconv.To[uint32](hidden)), pool.add(intconv.To[uint32](topK)), pool.add(boolU32(hasShared))},
 		barrierAfter: true,
 	}}, 1, nil
 }

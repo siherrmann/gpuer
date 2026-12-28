@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Packed (varlen, padding-free) EmbeddingGemma 2 batch kernels, the CPU members of the "eg_*" family that
@@ -39,7 +40,7 @@ func (a *kargs) i64(i int) int64 {
 		case int64:
 			return v
 		case uint64:
-			return int64(v)
+			return intconv.To[int64](v)
 		}
 	}
 	return int64(a.n(i))

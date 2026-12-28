@@ -3,9 +3,10 @@ package math
 import (
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // init registers the GPU top-K kernels (nn.metal: topk_*): the host sampler works on the
@@ -19,11 +20,13 @@ func init() {
 }
 
 func unsafeF32(b []byte) []float32 {
-	return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), len(b)/4)
+	_ = b[0] // an empty buffer is a mistake of the caller
+	return membytes.As[float32](b)
 }
 
 func unsafeI32(f []float32) []int32 {
-	return unsafe.Slice((*int32)(unsafe.Pointer(&f[0])), len(f))
+	_ = f[0] // an empty buffer is a mistake of the caller
+	return membytes.As[int32](membytes.Of(f))
 }
 
 func errShort(what string, have, need int) error {
@@ -64,7 +67,7 @@ func (t *ksTopK) scanRange(row []float32, lo, hi int) {
 	last := len(t.vals) - 1
 	for i := lo; i < hi; i++ {
 		if v := row[i]; v > t.vals[last] {
-			t.offer(v, int32(i))
+			t.offer(v, intconv.To[int32](i))
 		}
 	}
 }

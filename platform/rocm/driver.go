@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -58,7 +59,7 @@ func (p RocmDevicePtr) Size() int64 {
 
 func (p RocmDevicePtr) Offset(offset int64, size int64) backend.DevicePtr {
 	return RocmDevicePtr{
-		addr: p.addr + uintptr(offset),
+		addr: p.addr + intconv.To[uintptr](offset),
 		size: size,
 	}
 }
@@ -181,7 +182,7 @@ func (d *Driver) ensureCurrent() func() {
 func (d *Driver) Alloc(size int64) (backend.DevicePtr, error) {
 	defer d.ensureCurrent()()
 	var ptr uintptr
-	if res := HipMalloc(&ptr, uintptr(size)); res != 0 {
+	if res := HipMalloc(&ptr, intconv.To[uintptr](size)); res != 0 {
 		return nil, fmt.Errorf("HipMalloc failed: code %d", res)
 	}
 	return RocmDevicePtr{addr: ptr, size: size}, nil
@@ -207,7 +208,7 @@ func (d *Driver) MemcpyH2D(dst backend.DevicePtr, src []byte) error {
 	captureMu.RLock()
 	defer captureMu.RUnlock()
 	defer d.ensureCurrent()()
-	res := HipMemcpyH2D(dst.Uintptr(), unsafe.Pointer(&src[0]), uintptr(len(src)))
+	res := HipMemcpyH2D(dst.Uintptr(), unsafe.Pointer(&src[0]), uintptr(len(src))) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(src)
 	if res != 0 {
 		return fmt.Errorf("HipMemcpyH2D failed: code %d", res)
@@ -228,7 +229,7 @@ func (d *Driver) MemcpyH2DAsync(dst backend.DevicePtr, src []byte, stream backen
 	pinner.Pin(&src[0])
 	defer pinner.Unpin()
 
-	res := HipMemcpyH2DAsync(dst.Uintptr(), unsafe.Pointer(&src[0]), uintptr(len(src)), sh)
+	res := HipMemcpyH2DAsync(dst.Uintptr(), unsafe.Pointer(&src[0]), uintptr(len(src)), sh) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(src)
 	if res != 0 {
 		return fmt.Errorf("HipMemcpyH2DAsync failed: code %d", res)
@@ -247,7 +248,7 @@ func (d *Driver) MemcpyD2HDirect(dst []byte, src backend.DevicePtr) error {
 	captureMu.RLock()
 	defer captureMu.RUnlock()
 	defer d.ensureCurrent()()
-	res := HipMemcpyD2H(unsafe.Pointer(&dst[0]), src.Uintptr(), uintptr(len(dst)))
+	res := HipMemcpyD2H(unsafe.Pointer(&dst[0]), src.Uintptr(), uintptr(len(dst))) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(dst)
 	if res != 0 {
 		return fmt.Errorf("HipMemcpyD2H failed: code %d", res)
@@ -268,7 +269,7 @@ func (d *Driver) MemcpyD2HAsync(dst []byte, src backend.DevicePtr, stream backen
 	pinner.Pin(&dst[0])
 	defer pinner.Unpin()
 
-	res := HipMemcpyD2HAsync(unsafe.Pointer(&dst[0]), src.Uintptr(), uintptr(len(dst)), sh)
+	res := HipMemcpyD2HAsync(unsafe.Pointer(&dst[0]), src.Uintptr(), uintptr(len(dst)), sh) // #nosec G103 -- the driver call takes the address of the host buffer
 	runtime.KeepAlive(dst)
 	if res != 0 {
 		return fmt.Errorf("HipMemcpyD2HAsync failed: code %d", res)
@@ -283,7 +284,7 @@ func (d *Driver) MemcpyD2D(dst backend.DevicePtr, dstOffset int64, src backend.D
 	captureMu.RLock()
 	defer captureMu.RUnlock()
 	defer d.ensureCurrent()()
-	if res := HipMemcpyDtoD(dst.Uintptr()+uintptr(dstOffset), src.Uintptr()+uintptr(srcOffset), uintptr(size)); res != 0 {
+	if res := HipMemcpyDtoD(dst.Uintptr()+intconv.To[uintptr](dstOffset), src.Uintptr()+intconv.To[uintptr](srcOffset), intconv.To[uintptr](size)); res != 0 {
 		return fmt.Errorf("HipMemcpyDtoD failed: code %d", res)
 	}
 	return nil
@@ -298,7 +299,7 @@ func (d *Driver) MemcpyD2DAsync(dst backend.DevicePtr, dstOffset int64, src back
 	if stream != nil {
 		sh = stream.Handle()
 	}
-	if res := HipMemcpyDtoDAsync(dst.Uintptr()+uintptr(dstOffset), src.Uintptr()+uintptr(srcOffset), uintptr(size), sh); res != 0 {
+	if res := HipMemcpyDtoDAsync(dst.Uintptr()+intconv.To[uintptr](dstOffset), src.Uintptr()+intconv.To[uintptr](srcOffset), intconv.To[uintptr](size), sh); res != 0 {
 		return fmt.Errorf("HipMemcpyDtoDAsync failed: code %d", res)
 	}
 	return nil
@@ -366,7 +367,7 @@ func (d *Driver) LoadModule(data []byte) (backend.Module, error) {
 	defer d.ensureCurrent()()
 	mh, err := unbundleAndLoad(func(obj []byte) (int, uintptr) {
 		var h uintptr
-		res := HipModuleLoadData(&h, unsafe.Pointer(&obj[0]))
+		res := HipModuleLoadData(&h, unsafe.Pointer(&obj[0])) // #nosec G103 -- the driver call takes the address of the host buffer
 		return res, h
 	}, data)
 	if err != nil {
@@ -415,31 +416,31 @@ func (d *Driver) LaunchKernel(fn backend.Function, gridX, gridY, gridZ int, bloc
 		switch v := arg.(type) {
 		case backend.DevicePtr:
 			addr := v.Uintptr()
-			kernelArgs[i] = unsafe.Pointer(&addr)
+			kernelArgs[i] = unsafe.Pointer(&addr) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case int32:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case uint32:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case int:
-			v32 := int32(v)
-			kernelArgs[i] = unsafe.Pointer(&v32)
+			v32 := intconv.Wrap[int32](v)
+			kernelArgs[i] = unsafe.Pointer(&v32) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case uint64:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case float32:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case bool:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case string:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case [4]int32:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case []int32:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case []backend.DevicePtr:
-			kernelArgs[i] = unsafe.Pointer(&v)
+			kernelArgs[i] = unsafe.Pointer(&v) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		case nil:
 			var nullAddr uintptr = 0
-			kernelArgs[i] = unsafe.Pointer(&nullAddr)
+			kernelArgs[i] = unsafe.Pointer(&nullAddr) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		default:
 			return fmt.Errorf("unsupported kernel argument type: %T", arg)
 		}
@@ -447,7 +448,7 @@ func (d *Driver) LaunchKernel(fn backend.Function, gridX, gridY, gridZ int, bloc
 
 	var argsPtr unsafe.Pointer
 	if len(kernelArgs) > 0 {
-		argsPtr = unsafe.Pointer(&kernelArgs[0])
+		argsPtr = unsafe.Pointer(&kernelArgs[0]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 	}
 
 	if res := HipModuleLaunchKernel(rFn.handle, gridX, gridY, gridZ, blockX, blockY, blockZ, sharedMemBytes, sh, argsPtr, nil); res != 0 {

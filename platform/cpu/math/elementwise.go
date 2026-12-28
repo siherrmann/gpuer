@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/platform/cpu"
 )
 
@@ -48,7 +49,7 @@ func fastExp(x float32) float32 {
 	x -= fn * c2
 	z := x * x
 	y := ((((((1.9875691500e-4*x+1.3981999507e-3)*x+8.3334519073e-3)*x+4.1665795894e-2)*x+1.6666665459e-1)*x+5.0000001201e-1)*z + x + 1)
-	return y * math.Float32frombits(uint32(n+127)<<23)
+	return y * math.Float32frombits(intconv.Wrap[uint32](n+127)<<23)
 }
 
 // fastErf approximates erf(x) in float32 using the Abramowitz-Stegun
@@ -473,7 +474,7 @@ func (e *MathEngine) GPUTopKBatch(ctx backend.DriverContext, logits, outVals, ou
 				lo, hi := c*size, min((c+1)*size, len(row))
 				for i := lo; i < hi; i++ {
 					if v := row[i]; v > t.vals[K-1] {
-						t.offer(v, int32(i))
+						t.offer(v, intconv.To[int32](i))
 					}
 				}
 				parts[c] = t
@@ -554,7 +555,7 @@ func embedRow(table []byte, tokenID, embDim int, qt backend.QuantType, dst []flo
 		}
 	case backend.QUANT_FP_8:
 		for i := range dst {
-			dst[i] = float32(int8(row[i])) / 127.0
+			dst[i] = float32(intconv.Wrap[int8](row[i])) / 127.0
 		}
 	default:
 		for i := range dst {

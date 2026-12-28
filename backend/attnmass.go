@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // attn_block_mass_kernel (program.OP_ATTN_BLOCK_MASS): the measurement tap of the promptless attention selection (baseline/Attn-report.md).
@@ -144,13 +146,13 @@ func (c AttnMassConfig) Encode() ([]byte, error) {
 	}
 	b := make([]byte, c.Bytes())
 	put := func(w int, v uint32) { binary.LittleEndian.PutUint32(b[w*4:], v) }
-	put(0, uint32(len(c.SegStart)))
-	put(1, uint32(c.Buckets()))
-	put(2, uint32(c.QStart))
-	put(3, uint32(c.QEnd))
-	put(4, uint32(c.NLast))
-	put(5, uint32(c.NSlots))
-	put(6, uint32(c.MaxHeads))
+	put(0, intconv.To[uint32](len(c.SegStart)))
+	put(1, intconv.To[uint32](c.Buckets()))
+	put(2, intconv.To[uint32](c.QStart))
+	put(3, intconv.To[uint32](c.QEnd))
+	put(4, intconv.To[uint32](c.NLast))
+	put(5, intconv.To[uint32](c.NSlots))
+	put(6, intconv.To[uint32](c.MaxHeads))
 	var fl uint32
 	if c.Renorm {
 		fl |= AttnMassFlagRenorm
@@ -161,8 +163,8 @@ func (c AttnMassConfig) Encode() ([]byte, error) {
 	put(7, fl)
 	put(8, math.Float32bits(c.LenExp))
 	for i := range c.SegStart {
-		put(AttnMassSegStart+i, uint32(c.SegStart[i]))
-		put(AttnMassSegBucket+i, uint32(c.SegBucket[i]))
+		put(AttnMassSegStart+i, intconv.To[uint32](c.SegStart[i]))
+		put(AttnMassSegBucket+i, intconv.To[uint32](c.SegBucket[i]))
 	}
 	for k := 0; k < c.Buckets(); k++ {
 		sc := float32(1)

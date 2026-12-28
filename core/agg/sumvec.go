@@ -1,6 +1,10 @@
 package agg
 
-import "math"
+import (
+	"math"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // VecSum is the state of SumVec: how many vectors were added and their
 // element-wise fp32 sum. The centre (mean) is Sum/N.
@@ -112,9 +116,9 @@ func (v SumVec) Get(src []byte) (VecSum, int, error) {
 	p := v.cb()
 	for i := range s.Sum {
 		if v.F16 {
-			s.Sum[i] = htof32(uint16(getU(src[p:], 2)))
+			s.Sum[i] = htof32(intconv.Wrap[uint16](getU(src[p:], 2)))
 		} else {
-			s.Sum[i] = math.Float32frombits(uint32(getU(src[p:], 4)))
+			s.Sum[i] = math.Float32frombits(intconv.Wrap[uint32](getU(src[p:], 4)))
 		}
 		p += v.el()
 	}
@@ -149,14 +153,14 @@ func f32toh(f float32) uint16 {
 		if rem > mid || (rem == mid && half&1 == 1) {
 			half++
 		}
-		return sign | uint16(half)
+		return sign | intconv.Wrap[uint16](half)
 	}
 	half := uint32(e)<<10 | mant>>13
 	rem := mant & 0x1fff
 	if rem > 0x1000 || (rem == 0x1000 && half&1 == 1) {
 		half++
 	}
-	return sign | uint16(half)
+	return sign | intconv.Wrap[uint16](half)
 }
 
 func htof32(h uint16) float32 {

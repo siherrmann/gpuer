@@ -4,7 +4,11 @@
 // have their own hardware conversions.
 package fp16
 
-import "math"
+import (
+	"math"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // FromFloat32 converts to IEEE binary16 with round-to-nearest-even. Values
 // beyond the half range saturate to infinity; NaN stays NaN.
@@ -35,7 +39,7 @@ func FromFloat32(f float32) uint16 {
 		if rem > half || (rem == half && m&1 == 1) {
 			m++
 		}
-		return sign | uint16(m)
+		return sign | intconv.Wrap[uint16](m)
 	}
 	m := mant >> 13
 	rem := mant & 0x1fff
@@ -43,7 +47,7 @@ func FromFloat32(f float32) uint16 {
 	if rem > 0x1000 || (rem == 0x1000 && h&1 == 1) {
 		h++ // may carry into the exponent, which is the correct rounding
 	}
-	return sign | uint16(h)
+	return sign | intconv.Wrap[uint16](h)
 }
 
 // ToFloat32 converts from IEEE binary16.

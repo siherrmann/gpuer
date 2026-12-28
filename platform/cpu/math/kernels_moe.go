@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Mixture-of-experts kernels, the CPU mirror of rocm/shaders/moe.hip. See that file for the layout
@@ -115,8 +116,8 @@ func moeRoute(logits []float32, ids []int32, wts []float32, counts, pairs, activ
 			pair := t*topK + k
 			pos := int(counts[e])
 			counts[e]++
-			pairs[e*nTok+pos] = int32(pair)
-			ids[pair] = int32(e)
+			pairs[e*nTok+pos] = intconv.To[int32](pair)
+			ids[pair] = intconv.To[int32](e)
 			wts[pair] = selV[k] * norm * scale
 			if usage != nil {
 				usage[e]++
@@ -234,10 +235,10 @@ func moeExpertGEMV(projection backend.MoEProjection, qt backend.QuantType, x []f
 			if n == 0 {
 				continue
 			}
-			unit := *(*unsafe.Pointer)(unsafe.Pointer(&table[e*8]))
-			moeDequantRow(qt, unsafe.Slice((*byte)(unsafe.Add(unit, first+row*rowBytes)), rowBytes), wg, inDim)
+			unit := *(*unsafe.Pointer)(unsafe.Pointer(&table[e*8]))                                             // #nosec G103 -- the table holds the addresses of the expert blocks, which stay pinned while a kernel runs
+			moeDequantRow(qt, unsafe.Slice((*byte)(unsafe.Add(unit, first+row*rowBytes)), rowBytes), wg, inDim) // #nosec G103 -- the row lies inside the expert block whose layout the header states
 			if gated {
-				moeDequantRow(qt, unsafe.Slice((*byte)(unsafe.Add(unit, matBytes+row*rowBytes)), rowBytes), wu, inDim)
+				moeDequantRow(qt, unsafe.Slice((*byte)(unsafe.Add(unit, matBytes+row*rowBytes)), rowBytes), wu, inDim) // #nosec G103 -- the row lies inside the expert block whose layout the header states
 			}
 			for i := 0; i < n; i++ {
 				pair := int(pairs[e*nTok+i])

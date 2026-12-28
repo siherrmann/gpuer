@@ -25,7 +25,7 @@ func openDirect(path string) (*os.File, error) {
 
 func aligned(n int) []byte {
 	b := make([]byte, n+4096)
-	off := int(uintptr(unsafe.Pointer(&b[0])) & 4095)
+	off := int(uintptr(unsafe.Pointer(&b[0])) & 4095) // #nosec G103 -- only the address is read, to align the buffer
 	if off != 0 {
 		off = 4096 - off
 	}

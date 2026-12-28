@@ -5,6 +5,7 @@ import (
 	stdmath "math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // The CPU platform's device sampler (backend.RoundSampler): the Go twin of
@@ -26,9 +27,9 @@ func (e *MathEngine) SampleRound(ctx backend.DriverContext, a backend.SampleRoun
 	if a.K < 1 || a.K > backend.SamplerMaxCandidates || a.Tile < 1 || a.Tile > backend.SamplerMaxTile {
 		return fmt.Errorf("sampler_round: K=%d (max %d), tile=%d (max %d)", a.K, backend.SamplerMaxCandidates, a.Tile, backend.SamplerMaxTile)
 	}
-	return e.DispatchKernel(ctx, backend.KERNEL_SAMPLER_ROUND, [3]uint32{uint32(a.Rows), 1, 1}, [3]uint32{256, 1, 1},
+	return e.DispatchKernel(ctx, backend.KERNEL_SAMPLER_ROUND, [3]uint32{intconv.To[uint32](a.Rows), 1, 1}, [3]uint32{256, 1, 1},
 		[]backend.DevicePtr{a.TopV, a.TopI, a.Meta, a.Tree, a.Hist, a.GramScores, a.GramIdx, a.Out},
-		[]any{int32(a.Tile), int32(a.K), int32(a.HistCap), int32(a.GramWidth), uint32(a.Seed), uint32(a.Seed >> 32)})
+		[]any{int32(a.Tile), int32(a.K), intconv.To[int32](a.HistCap), intconv.To[int32](a.GramWidth), intconv.Wrap[uint32](a.Seed), uint32(a.Seed >> 32)})
 }
 
 const (
@@ -47,8 +48,8 @@ func smpMix(z uint64) uint64 {
 // 24 bits that depends only on (seed, key, pos, draw). Exported for the tests and for
 // callers that need the same stream on the host (none in the decode path).
 func SamplerUniform(seed uint64, key, pos, draw int32) float32 {
-	z := smpMix(seed ^ (uint64(uint32(key))<<32 | uint64(uint32(pos))))
-	z = smpMix(z + uint64(uint32(draw))*0xD1B54A32D192ED03)
+	z := smpMix(seed ^ (uint64(intconv.Wrap[uint32](key))<<32 | uint64(intconv.Wrap[uint32](pos))))
+	z = smpMix(z + uint64(intconv.Wrap[uint32](draw))*0xD1B54A32D192ED03)
 	return float32(uint32(z>>40)) * 5.9604644775390625e-8
 }
 
@@ -139,7 +140,7 @@ func samplerRound(a *kargs) error {
 }
 
 func samplerSeq(s *smpScratch, seq int, topV []float32, topI []int32, mt, tree, hist []int32, gScores []float32, gIdx []int32, o []int32, T, K, histCap, gWidth int, seed uint64) {
-	f := func(i int) float32 { return stdmath.Float32frombits(uint32(mt[i])) }
+	f := func(i int) float32 { return stdmath.Float32frombits(intconv.Wrap[uint32](mt[i])) }
 	flags, topK := mt[backend.SamplerMetaFlags], int(mt[backend.SamplerMetaTopK])
 	histLen := min(int(mt[backend.SamplerMetaHistLen]), histCap)
 	nNodes := min(int(mt[backend.SamplerMetaNodes]), min(T-1, backend.SamplerMaxTile-1))
@@ -186,7 +187,7 @@ func samplerSeq(s *smpScratch, seq int, topV []float32, topI []int32, mt, tree, 
 		slot, nAcc := 0, 0
 		var bonus int32
 		for {
-			want := choice[slot]
+			want := choice[slot] // #nosec G602 -- slot is a node of the tree, choice has an entry for every node
 			next := -1
 			for i := 0; i < nNodes; i++ {
 				if int(trPar[i]) == slot && trTok[i] == want {

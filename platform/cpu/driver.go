@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 type DevicePtr struct {
@@ -23,7 +24,7 @@ func WrapBytes(data []byte) *DevicePtr {
 
 func (p *DevicePtr) Uintptr() uintptr {
 	if len(p.data) > 0 {
-		return uintptr(unsafe.Pointer(&p.data[0])) + uintptr(p.offset)
+		return uintptr(unsafe.Pointer(&p.data[0])) + intconv.Wrap[uintptr](p.offset) // #nosec G103 -- the address of host memory for a call that takes one
 	}
 	return 0
 }
@@ -264,7 +265,7 @@ func (d *Driver) RawCPUPointer(ptr backend.DevicePtr) unsafe.Pointer {
 		if len(p.data) == 0 || p.offset < 0 || p.offset >= int64(len(p.data)) {
 			return nil
 		}
-		return unsafe.Pointer(&p.data[p.offset])
+		return unsafe.Pointer(&p.data[p.offset]) // #nosec G103 -- the address of host memory for a call that takes one
 	}
 	return nil
 }

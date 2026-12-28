@@ -3,9 +3,10 @@ package math
 import (
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // Diffusion / vision kernels (nn.metal, attention.metal): NCHW group norm,
@@ -24,7 +25,7 @@ func i32N(a *kargs, i, n int) []int32 {
 	if f == nil {
 		return nil
 	}
-	return unsafe.Slice((*int32)(unsafe.Pointer(&f[0])), n)
+	return membytes.As[int32](membytes.Of(f))[:n]
 }
 
 // f32Room returns argument i's buffer as a []float32 of exactly n elements,
@@ -38,7 +39,7 @@ func f32Room(a *kargs, i, n int) []float32 {
 	if len(b) < n*4 || n <= 0 {
 		return nil
 	}
-	return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), n)
+	return membytes.As[float32](b)[:n]
 }
 
 // convGeom is the geometry shared by conv2d / conv_transpose2d / pool2d.
@@ -473,7 +474,7 @@ func init() {
 			}
 			tInt := min(max(int(math.Round(tF)), 0), nTrain-1)
 			if tsOut != nil {
-				tsOut[i] = int32(tInt)
+				tsOut[i] = intconv.To[int32](tInt)
 			}
 			lo := max(int(math.Floor(tF)), 0)
 			hi := min(int(math.Ceil(tF)), nTrain-1)

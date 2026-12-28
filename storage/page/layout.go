@@ -66,7 +66,7 @@ func ArrivalOrder(n int) []int32 {
 // RandomOrder is a random permutation (lower bound of locality).
 func RandomOrder(n int, seed int64) []int32 {
 	o := ArrivalOrder(n)
-	rand.New(rand.NewSource(seed)).Shuffle(n, func(i, j int) { o[i], o[j] = o[j], o[i] })
+	rand.New(rand.NewSource(seed)).Shuffle(n, func(i, j int) { o[i], o[j] = o[j], o[i] }) // #nosec G404 -- seeded so that a run can be repeated, not security
 	return o
 }
 

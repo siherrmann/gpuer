@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // The table / selection ops of backend.tableOps on the CPU platform (twins of platform/rocm/shaders/tables.hip; float64 angles like
@@ -28,7 +29,7 @@ func init() {
 		if a.err != nil {
 			return a.err
 		}
-		return sinCosTable(out, pos, freqs, rows, half, backend.SinCosLayout(layout), base, denom)
+		return sinCosTable(out, pos, freqs, rows, half, intconv.To[backend.SinCosLayout](layout), base, denom)
 	})
 	regKernel(backend.KERNEL_HANN_WINDOW, func(a *kargs) error {
 		out := a.f32(0)

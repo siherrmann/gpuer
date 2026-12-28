@@ -1,6 +1,10 @@
 package page
 
-import "container/list"
+import (
+	"container/list"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // Cache is a page cache simulator: Access reports whether page p was resident (and admits it on a miss).
 type Cache interface{ Access(p int32) bool }
@@ -51,7 +55,7 @@ func NewTinyLFU(cap int) Cache {
 	for w < cap*8 {
 		w <<= 1
 	}
-	c := &tinyLFU{cap: cap, idx: map[int32]int{}, mask: uint32(w - 1), reset: cap * 10}
+	c := &tinyLFU{cap: cap, idx: map[int32]int{}, mask: intconv.To[uint32](w - 1), reset: cap * 10}
 	for i := range c.sk {
 		c.sk[i] = make([]uint8, w)
 	}
@@ -59,7 +63,7 @@ func NewTinyLFU(cap int) Cache {
 }
 
 func (c *tinyLFU) h(p int32, i int) uint32 {
-	x := uint32(p)*2654435761 + uint32(i)*0x9e3779b9
+	x := intconv.Wrap[uint32](p)*2654435761 + intconv.To[uint32](i)*0x9e3779b9
 	x ^= x >> 15
 	x *= 0x85ebca6b
 	x ^= x >> 13

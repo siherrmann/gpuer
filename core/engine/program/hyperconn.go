@@ -1,5 +1,7 @@
 package program
 
+import "github.com/siherrmann/gpuer/core/intconv"
+
 // Ops of the hyper-connection family (Qwen4, model_type qwen4_moe). The residual stream of a row is hc streams of H
 // floats. Before a block, the streams are normalised group by group (OP_RMS_NORM_GROUPED), a low-rank projection of
 // them gives a per-element mixing logit, and OP_HC_MIX folds the streams into the block input; after the block,
@@ -31,9 +33,9 @@ func (b *ProgramBuilder) RMSNormGrouped(inOffset, weightOffset, outOffset uint64
 		InAOffset:    inOffset,
 		InBOffset:    weightOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(dim),
-		DimN:         int32(max(groups, 1)),
-		DimK:         int32(max(rows, 1)),
+		DimM:         intconv.To[int32](dim),
+		DimN:         intconv.To[int32](max(groups, 1)),
+		DimK:         intconv.To[int32](max(rows, 1)),
 		ScalarParam1: eps,
 		Flags:        normType,
 	})
@@ -47,9 +49,9 @@ func (b *ProgramBuilder) HCMix(normedOffset, mixOffset, outOffset uint64, rows, 
 		InAOffset: normedOffset,
 		InBOffset: mixOffset,
 		OutOffset: outOffset,
-		DimM:      int32(max(rows, 1)),
-		DimN:      int32(max(streams, 1)),
-		DimK:      int32(dim),
+		DimM:      intconv.To[int32](max(rows, 1)),
+		DimN:      intconv.To[int32](max(streams, 1)),
+		DimK:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -62,9 +64,9 @@ func (b *ProgramBuilder) SigmoidGatedAdd(yOffset, logitOffset, accOffset uint64,
 		InAOffset:    yOffset,
 		InBOffset:    logitOffset,
 		OutOffset:    accOffset,
-		DimM:         int32(max(rows, 1)),
-		DimN:         int32(max(streams, 1)),
-		DimK:         int32(dim),
+		DimM:         intconv.To[int32](max(rows, 1)),
+		DimN:         intconv.To[int32](max(streams, 1)),
+		DimK:         intconv.To[int32](dim),
 		ScalarParam1: scale,
 	})
 	return b
@@ -78,9 +80,9 @@ func (b *ProgramBuilder) PLENgramGate(keyOffset, queryOffset, valueOffset, outOf
 		InBOffset: queryOffset,
 		AuxOffset: valueOffset,
 		OutOffset: outOffset,
-		DimM:      int32(max(rows, 1)),
-		DimN:      int32(max(streams, 1)),
-		DimK:      int32(dim),
+		DimM:      intconv.To[int32](max(rows, 1)),
+		DimN:      intconv.To[int32](max(streams, 1)),
+		DimK:      intconv.To[int32](dim),
 	})
 	return b
 }

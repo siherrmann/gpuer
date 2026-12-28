@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/seglog"
 )
 
@@ -149,7 +151,7 @@ func (ix *index) recount() {
 }
 
 func (ix *index) openWAL() error {
-	f, err := os.OpenFile(filepath.Join(ix.dir, walName), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(filepath.Join(ix.dir, walName), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -163,12 +165,12 @@ func (ix *index) appendWAL(op byte, body []byte) {
 		return
 	}
 	var h [9]byte
-	binary.LittleEndian.PutUint32(h[0:], uint32(len(body)+1))
+	binary.LittleEndian.PutUint32(h[0:], intconv.To[uint32](len(body)+1))
 	crc := crc32.Update(crc32.Update(0, castagnoli, []byte{op}), castagnoli, body)
 	binary.LittleEndian.PutUint32(h[4:], crc)
 	h[8] = op
-	ix.walBuf.Write(h[:])
-	ix.walBuf.Write(body)
+	_, _ = ix.walBuf.Write(h[:]) // the buffer keeps the error for Flush
+	_, _ = ix.walBuf.Write(body)
 	ix.walN++
 }
 
@@ -235,9 +237,9 @@ func (ix *index) loadSnapshot() error {
 	if crc32.Checksum(body, castagnoli) != binary.LittleEndian.Uint32(tail) {
 		return fmt.Errorf("chunkstore: snapshot checksum mismatch")
 	}
-	n := int(binary.LittleEndian.Uint64(data[4:]))
 	p := body[12:]
-	if len(p) != n*entrySize {
+	n := len(p) / entrySize
+	if len(p)%entrySize != 0 || binary.LittleEndian.Uint64(data[4:]) != uint64(n) {
 		return fmt.Errorf("chunkstore: snapshot length mismatch")
 	}
 	for i := 0; i < n; i++ {
@@ -270,7 +272,7 @@ func (ix *index) checkpoint() error {
 	binary.LittleEndian.PutUint32(c[:], crc32.Checksum(buf.Bytes(), castagnoli))
 	buf.Write(c[:])
 	tmp := filepath.Join(ix.dir, snapName+".tmp")
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, filepath.Join(ix.dir, snapName)); err != nil {
@@ -278,14 +280,14 @@ func (ix *index) checkpoint() error {
 	}
 	// The snapshot now holds everything: restart the WAL.
 	if ix.wal != nil {
-		ix.walBuf.Flush()
+		_ = ix.walBuf.Flush()                                 // a lost tail is in the snapshot
 		if err := os.Truncate(ix.wal.Name(), 0); err != nil { // by name: Windows does not let an append handle do it
 			return err
 		}
 		ix.walBuf.Reset(ix.wal)
 		ix.walN = 0
 		ix.appendWAL(opOpen, nil)
-		ix.walBuf.Flush()
+		return ix.walBuf.Flush()
 	}
 	return nil
 }
@@ -352,12 +354,13 @@ func (ix *index) touch(k ChunkKey, nowMs int64) {
 	ix.appendWAL(opTouch, b[:])
 }
 
-func (ix *index) flush() {
+func (ix *index) flush() error {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	if ix.walBuf != nil {
-		ix.walBuf.Flush()
+	if ix.walBuf == nil {
+		return nil
 	}
+	return ix.walBuf.Flush()
 }
 
 func (ix *index) closeClean() error {
@@ -367,11 +370,8 @@ func (ix *index) closeClean() error {
 	if err == nil {
 		ix.appendWAL(opClean, nil)
 	}
-	if ix.walBuf != nil {
-		ix.walBuf.Flush()
-	}
 	if ix.wal != nil {
-		ix.wal.Close()
+		err = errors.Join(err, ix.walBuf.Flush(), ix.wal.Close())
 		ix.wal, ix.walBuf = nil, nil
 	}
 	return err

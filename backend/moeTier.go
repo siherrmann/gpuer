@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // moeTier.go: the tiered expert unit, how a model whose routed experts are stored in more than one format (TernaryNet's
@@ -45,7 +47,7 @@ func MoETierUnit(guQ, downQ QuantType, hidden, inter int) (header [MOE_TIER_HEAD
 	}
 	upOff := int64(MOE_TIER_HEADER_BYTES) + gu
 	downOff := upOff + gu
-	for i, v := range []uint32{uint32(guQ), uint32(downQ), uint32(upOff), uint32(downOff)} {
+	for i, v := range []uint32{intconv.To[uint32](guQ), intconv.To[uint32](downQ), intconv.To[uint32](upOff), intconv.To[uint32](downOff)} {
 		binary.LittleEndian.PutUint32(header[4*i:], v)
 	}
 	return header, downOff + dn, nil

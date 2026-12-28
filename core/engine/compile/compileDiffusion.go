@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileDiffusion.go: CompileProgram's diffusion/vision (NCHW conv-net and
@@ -28,7 +29,7 @@ const CONV_2_D_COMMAND_FLOPS = int64(1) << 35
 // and reports how many micro-ops it consumed.
 func compileGroupNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	batch := int32(op.Pad[0])
+	batch := intconv.Wrap[int32](op.Pad[0])
 	if batch <= 0 {
 		batch = 1
 	}
@@ -38,12 +39,12 @@ func compileGroupNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 		numGroups = 1
 	}
 	n := int(batch) * int(channels) * int(height) * int(width)
-	inV := actF(bufs, op.InAOffset, int32(n))
+	inV := actF(bufs, op.InAOffset, intconv.To[int32](n))
 	normW := func(off uint64) backend.DevicePtr {
 		if op.Flags&program.RMS_NORM_WEIGHT_IN_ACT_POOL_BIT != 0 {
 			return actF(bufs, off, channels)
 		}
-		return wByte(bufs, off, uint32(channels)*4)
+		return wByte(bufs, off, intconv.Wrap[uint32](channels)*4)
 	}
 	gammaV, betaV := inV, inV
 	hasGamma, hasBeta := uint32(0), uint32(0)
@@ -58,11 +59,11 @@ func compileGroupNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 		grid:   [3]uint32{uint32(numGroups), uint32(batch), 1},
 		tg:     [3]uint32{backend.GroupNormThreads, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			inV, gammaV, betaV, actF(bufs, op.OutOffset, int32(n)),
+			inV, gammaV, betaV, actF(bufs, op.OutOffset, intconv.To[int32](n)),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(batch)), pool.add(uint32(channels)),
-			pool.add(uint32(height)), pool.add(uint32(width)),
+			pool.add(uint32(batch)), pool.add(intconv.Wrap[uint32](channels)),
+			pool.add(intconv.Wrap[uint32](height)), pool.add(intconv.Wrap[uint32](width)),
 			pool.add(uint32(numGroups)), pool.add(op.ScalarParam1),
 			pool.add(hasGamma), pool.add(hasBeta),
 		},
@@ -74,12 +75,12 @@ func compileGroupNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 // and reports how many micro-ops it consumed.
 func compileUpsample2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	batch := int32(op.Pad[0])
+	batch := intconv.Wrap[int32](op.Pad[0])
 	if batch <= 0 {
 		batch = 1
 	}
 	channels, inH, inW := op.DimM, op.DimN, op.DimK
-	scale := int32(op.Flags)
+	scale := intconv.Wrap[int32](op.Flags)
 	if scale <= 0 {
 		scale = 1
 	}
@@ -87,15 +88,15 @@ func compileUpsample2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool
 	outN := inN * int(scale) * int(scale)
 	return []plannedCmd{{
 		kernel: backend.KERNEL_NEAREST_UPSAMPLE2D,
-		grid:   [3]uint32{uint32((outN + 255) / 256), 1, 1},
+		grid:   [3]uint32{intconv.To[uint32]((outN + 255) / 256), 1, 1},
 		tg:     [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(inN)),
-			actF(bufs, op.OutOffset, int32(outN)),
+			actF(bufs, op.InAOffset, intconv.To[int32](inN)),
+			actF(bufs, op.OutOffset, intconv.To[int32](outN)),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(batch)), pool.add(uint32(channels)),
-			pool.add(uint32(inH)), pool.add(uint32(inW)),
+			pool.add(uint32(batch)), pool.add(intconv.Wrap[uint32](channels)),
+			pool.add(intconv.Wrap[uint32](inH)), pool.add(intconv.Wrap[uint32](inW)),
 			pool.add(uint32(scale)),
 		},
 		barrierAfter: true,
@@ -109,7 +110,7 @@ func compileUpsample2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool
 // weights, bias and output, so no single dispatch holds the GPU for long.
 func compileConv2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	batch := int32(op.Pad[0])
+	batch := intconv.Wrap[int32](op.Pad[0])
 	if batch <= 0 {
 		batch = 1
 	}
@@ -129,9 +130,9 @@ func compileConv2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *co
 	// is a float offset in the activation pool or a byte offset in the weights.
 	convW := func(off uint64, first, n int32) backend.DevicePtr {
 		if op.Flags&program.CONV_2_D_WEIGHTS_IN_ACT_POOL_BIT != 0 {
-			return actF(bufs, off+uint64(first), n)
+			return actF(bufs, off+intconv.To[uint64](first), n)
 		}
-		return wByte(bufs, off+uint64(first)*4, uint32(n)*4)
+		return wByte(bufs, off+intconv.To[uint64](first)*4, intconv.Wrap[uint32](n)*4)
 	}
 	wmma := false
 	if h, ok := driver.(interface{ Conv2DWMMA() bool }); ok && !bufs.FullPrecisionConv && h.Conv2DWMMA() {
@@ -143,30 +144,30 @@ func compileConv2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *co
 		b, n, oc0, ocN := part[0], part[1], part[2], part[3]
 		cmd := plannedCmd{
 			bufArgs: []backend.DevicePtr{
-				actF(bufs, op.InAOffset+uint64(b*inChan*inHW), n*inChan*inHW),
+				actF(bufs, op.InAOffset+intconv.To[uint64](b*inChan*inHW), n*inChan*inHW),
 				convW(op.InBOffset, oc0*inChan*kHW, ocN*inChan*kHW),
 				convW(op.AuxOffset, oc0, ocN),
-				actF(bufs, op.OutOffset+uint64((b*outChan+oc0)*outHW), n*ocN*outHW),
+				actF(bufs, op.OutOffset+intconv.To[uint64]((b*outChan+oc0)*outHW), n*ocN*outHW),
 			},
 			constOffsets: []int64{
-				pool.add(uint32(n)), pool.add(uint32(inChan)), pool.add(uint32(ocN)),
-				pool.add(uint32(inH)), pool.add(uint32(inW)),
+				pool.add(intconv.Wrap[uint32](n)), pool.add(intconv.Wrap[uint32](inChan)), pool.add(intconv.Wrap[uint32](ocN)),
+				pool.add(intconv.Wrap[uint32](inH)), pool.add(intconv.Wrap[uint32](inW)),
 				pool.add(uint32(kH)), pool.add(uint32(kW)),
 				pool.add(uint32(sH)), pool.add(uint32(sW)),
-				pool.add(uint32(pH)), pool.add(uint32(pW)),
+				pool.add(intconv.Wrap[uint32](pH)), pool.add(intconv.Wrap[uint32](pW)),
 			},
 			barrierAfter: true,
 		}
 		if wmma && ocN >= 32 && inChan*kHW >= 32 {
 			cmd.kernel = backend.KERNEL_CONV2D_WMMA
-			cmd.grid = [3]uint32{uint32((outHW + 63) / 64), uint32((ocN + 255) / 256), uint32(n)}
+			cmd.grid = [3]uint32{intconv.Wrap[uint32]((outHW + 63) / 64), uint32((ocN + 255) / 256), intconv.Wrap[uint32](n)}
 			cmd.tg = [3]uint32{256, 1, 1}
 		} else {
 			// An 8 x 8 output tile by 4 tiles of 8 output channels per threadgroup.
 			const ocTile = 8
 			ocTiles := (ocN + ocTile - 1) / ocTile
 			cmd.kernel = backend.KERNEL_CONV2D
-			cmd.grid = [3]uint32{uint32((outW + 7) / 8), uint32((outH + 7) / 8), uint32((n*ocTiles + 3) / 4)}
+			cmd.grid = [3]uint32{uint32((outW + 7) / 8), uint32((outH + 7) / 8), intconv.Wrap[uint32]((n*ocTiles + 3) / 4)}
 			cmd.tg = [3]uint32{8, 8, 4}
 		}
 		cmds = append(cmds, cmd)
@@ -185,7 +186,7 @@ func conv2DParts(batch, outChan int32, flopsPerChannel, limit int64) [][4]int32 
 	if int64(batch)*int64(outChan)*flopsPerChannel <= limit {
 		return [][4]int32{{0, batch, 0, outChan}}
 	}
-	per := int32(min(int64(outChan), max(1, limit/flopsPerChannel)))
+	per := intconv.To[int32](min(int64(outChan), max(1, limit/flopsPerChannel)))
 	if per < outChan {
 		unit := int32(1)
 		switch {
@@ -227,7 +228,7 @@ func compileComputeEulerSchedule(ops []program.VMMicroOp, i int, bufs PlannedBuf
 			actF(bufs, op.OutOffset, steps),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(op.DimM)), pool.add(uint32(steps)),
+			pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(uint32(steps)),
 			pool.add(op.ScalarParam1), pool.add(op.ScalarParam2),
 		},
 		barrierAfter: true,
@@ -238,7 +239,7 @@ func compileComputeEulerSchedule(ops []program.VMMicroOp, i int, bufs PlannedBuf
 // and reports how many micro-ops it consumed.
 func compileConvTranspose2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	batch := int32(op.Pad[0])
+	batch := intconv.Wrap[int32](op.Pad[0])
 	if batch <= 0 {
 		batch = 1
 	}
@@ -260,23 +261,23 @@ func compileConvTranspose2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers,
 		if op.Flags&program.CONV_2_D_WEIGHTS_IN_ACT_POOL_BIT != 0 {
 			return actF(bufs, off, n)
 		}
-		return wByte(bufs, off, uint32(n)*4)
+		return wByte(bufs, off, intconv.Wrap[uint32](n)*4)
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_CONV_TRANSPOSE2D,
-		grid: [3]uint32{uint32((int(outW) + 7) / 8), uint32((int(outH) + 7) / 8),
-			uint32((int(outChan*batch) + 3) / 4)},
+		grid: [3]uint32{intconv.To[uint32]((int(outW) + 7) / 8), intconv.To[uint32]((int(outH) + 7) / 8),
+			intconv.To[uint32]((int(outChan*batch) + 3) / 4)},
 		tg: [3]uint32{8, 8, 4},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, inN), ctW(op.InBOffset, wN),
 			ctW(op.AuxOffset, outChan), actF(bufs, op.OutOffset, outN),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(batch)), pool.add(uint32(inChan)), pool.add(uint32(outChan)),
-			pool.add(uint32(inH)), pool.add(uint32(inW)),
+			pool.add(uint32(batch)), pool.add(intconv.Wrap[uint32](inChan)), pool.add(intconv.Wrap[uint32](outChan)),
+			pool.add(intconv.Wrap[uint32](inH)), pool.add(intconv.Wrap[uint32](inW)),
 			pool.add(uint32(kH)), pool.add(uint32(kW)),
 			pool.add(uint32(sH)), pool.add(uint32(sW)),
-			pool.add(uint32(pH)), pool.add(uint32(pW)),
+			pool.add(intconv.Wrap[uint32](pH)), pool.add(intconv.Wrap[uint32](pW)),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -286,7 +287,7 @@ func compileConvTranspose2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers,
 // and reports how many micro-ops it consumed.
 func compilePool2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	batch := int32(op.Pad[0])
+	batch := intconv.Wrap[int32](op.Pad[0])
 	if batch <= 0 {
 		batch = 1
 	}
@@ -306,19 +307,19 @@ func compilePool2D(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *co
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_POOL2D,
-		grid: [3]uint32{uint32((int(outW) + 7) / 8), uint32((int(outH) + 7) / 8),
-			uint32((int(channels*batch) + 3) / 4)},
+		grid: [3]uint32{intconv.To[uint32]((int(outW) + 7) / 8), intconv.To[uint32]((int(outH) + 7) / 8),
+			intconv.To[uint32]((int(channels*batch) + 3) / 4)},
 		tg: [3]uint32{8, 8, 4},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, batch*channels*inH*inW),
 			actF(bufs, op.OutOffset, batch*channels*outH*outW),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(batch)), pool.add(uint32(channels)),
-			pool.add(uint32(inH)), pool.add(uint32(inW)),
+			pool.add(uint32(batch)), pool.add(intconv.Wrap[uint32](channels)),
+			pool.add(intconv.Wrap[uint32](inH)), pool.add(intconv.Wrap[uint32](inW)),
 			pool.add(uint32(kH)), pool.add(uint32(kW)),
 			pool.add(uint32(sH)), pool.add(uint32(sW)),
-			pool.add(uint32(pH)), pool.add(uint32(pW)),
+			pool.add(intconv.Wrap[uint32](pH)), pool.add(intconv.Wrap[uint32](pW)),
 			pool.add(isMax),
 		},
 		barrierAfter: true,
@@ -331,7 +332,7 @@ func compileCFGGuidance(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 	op := ops[i]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_CFG_GUIDANCE,
-		grid:   [3]uint32{uint32((op.DimM + 255) / 256), 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((op.DimM + 255) / 256), 1, 1},
 		tg:     [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, op.DimM),
@@ -339,7 +340,7 @@ func compileCFGGuidance(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 			actF(bufs, op.OutOffset, op.DimM),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(op.DimM)), pool.add(op.ScalarParam1),
+			pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(op.ScalarParam1),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -358,7 +359,7 @@ func compileCFGRescale(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool
 			actF(bufs, op.OutOffset, op.DimM),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(op.DimM)), pool.add(op.ScalarParam1),
+			pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(op.ScalarParam1),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -374,15 +375,15 @@ func compileConcatDualEmb(ops []program.VMMicroOp, i int, bufs PlannedBuffers, p
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_CONCAT_DUAL_EMB,
-		grid:   [3]uint32{uint32((ctxLen + 15) / 16), uint32((d1 + d2 + 15) / 16), 1},
+		grid:   [3]uint32{intconv.To[uint32]((ctxLen + 15) / 16), intconv.To[uint32]((d1 + d2 + 15) / 16), 1},
 		tg:     [3]uint32{16, 16, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(ctxLen*d1)),
-			actF(bufs, op.InBOffset, int32(ctxLen*d2)),
-			actF(bufs, op.OutOffset, int32(ctxLen*(d1+d2))),
+			actF(bufs, op.InAOffset, intconv.To[int32](ctxLen*d1)),
+			actF(bufs, op.InBOffset, intconv.To[int32](ctxLen*d2)),
+			actF(bufs, op.OutOffset, intconv.To[int32](ctxLen*(d1+d2))),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(ctxLen)), pool.add(uint32(d1)), pool.add(uint32(d2)),
+			pool.add(intconv.To[uint32](ctxLen)), pool.add(intconv.To[uint32](d1)), pool.add(intconv.To[uint32](d2)),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -394,18 +395,18 @@ func compileBiasAddNCHW(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 	op := ops[i]
 	batch, channels, spatial := op.DimM, op.DimN, op.DimK
 	n := batch * channels * spatial
-	biasV := wByte(bufs, op.InBOffset, uint32(channels)*4)
+	biasV := wByte(bufs, op.InBOffset, intconv.Wrap[uint32](channels)*4)
 	if op.Flags&program.RMS_NORM_WEIGHT_IN_ACT_POOL_BIT != 0 {
 		biasV = actF(bufs, op.InBOffset, channels)
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_BIAS_ADD_NCHW,
-		grid:   [3]uint32{uint32((n + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((n + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, n), biasV, actF(bufs, op.OutOffset, n),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(batch)), pool.add(uint32(channels)), pool.add(uint32(spatial)),
+			pool.add(intconv.Wrap[uint32](batch)), pool.add(intconv.Wrap[uint32](channels)), pool.add(intconv.Wrap[uint32](spatial)),
 		},
 		barrierAfter: true,
 	}}, 1, nil

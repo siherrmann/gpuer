@@ -26,6 +26,8 @@ import (
 	"encoding/hex"
 	"io"
 	"os"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // ChunkTokens is the length of an exact prefix chunk.
@@ -71,11 +73,11 @@ func NewFingerprint(version string) *FingerprintBuilder {
 
 func (b *FingerprintBuilder) field(name string, v []byte) *FingerprintBuilder {
 	var l [8]byte
-	binary.LittleEndian.PutUint32(l[0:], uint32(len(name)))
-	binary.LittleEndian.PutUint32(l[4:], uint32(len(v)))
-	b.h.Write(l[:])
-	b.h.Write([]byte(name))
-	b.h.Write(v)
+	binary.LittleEndian.PutUint32(l[0:], intconv.To[uint32](len(name)))
+	binary.LittleEndian.PutUint32(l[4:], intconv.To[uint32](len(v)))
+	_, _ = b.h.Write(l[:])
+	_, _ = b.h.Write([]byte(name))
+	_, _ = b.h.Write(v)
 	return b
 }
 
@@ -91,7 +93,7 @@ func (b *FingerprintBuilder) Int(name string, v int64) *FingerprintBuilder {
 
 // Float adds a float field (exact bits).
 func (b *FingerprintBuilder) Float(name string, v float64) *FingerprintBuilder {
-	return b.Int(name, int64(floatBits(v)))
+	return b.Int(name, intconv.Wrap[int64](floatBits(v)))
 }
 
 // Bytes adds a raw field.
@@ -115,7 +117,7 @@ func (b *FingerprintBuilder) Sum() Fingerprint {
 // re-quantization changes the size or the sampled bytes.
 func FileIdentity(path string, headBytes int64) ([32]byte, error) {
 	var out [32]byte
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return out, err
 	}

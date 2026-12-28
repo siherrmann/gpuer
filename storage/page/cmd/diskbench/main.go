@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"math/rand"
@@ -18,22 +19,23 @@ func main() {
 	secs := flag.Float64("secs", 3, "seconds per measurement point")
 	flag.Parse()
 	path := *dir + string(os.PathSeparator) + "diskbench.tmp"
-	f, err := os.Create(path)
+	f, err := os.Create(path) // #nosec G304 -- the developer names the file
 	if err != nil {
 		panic(err)
 	}
 	defer os.Remove(path)
 	buf := make([]byte, 1<<20)
-	rng := rand.New(rand.NewSource(1))
-	rng.Read(buf)
+	rng := rand.New(rand.NewSource(1)) // #nosec G404 -- seeded so that a run can be repeated, not security
+	_, _ = rng.Read(buf)               // never fails
 	for i := 0; i < *sizeMB; i++ {
 		buf[0] = byte(i)
 		if _, err := f.Write(buf); err != nil {
 			panic(err)
 		}
 	}
-	f.Sync()
-	f.Close()
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		panic(err)
+	}
 	total := int64(*sizeMB) << 20
 	fmt.Printf("# %s  scratch %d MiB, unbuffered reads, %.0f s per point\n", *dir, *sizeMB, *secs)
 	fmt.Println("size_KiB  threads  IOPS      MiB/s     lat_p50_us  lat_p99_us")
@@ -62,7 +64,7 @@ func run(path string, total int64, sz, threads int, secs float64) {
 			}
 			defer f.Close()
 			b := aligned(sz)
-			rng := rand.New(rand.NewSource(int64(t) + 7))
+			rng := rand.New(rand.NewSource(int64(t) + 7)) // #nosec G404 -- seeded so that a run can be repeated, not security
 			var local []time.Duration
 			var n int64
 			for time.Now().Before(stop) {

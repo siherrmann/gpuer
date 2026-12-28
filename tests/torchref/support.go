@@ -18,11 +18,11 @@ var supportFiles = []string{"protocol.py", "dequant.py", "extract_ref.py", "xbas
 // copySupport copies the helper modules and extract_cfg/ into the work directory.
 func copySupport(pkgDir, work string) error {
 	for _, mod := range supportFiles {
-		src, err := os.ReadFile(filepath.Join(pkgDir, mod))
+		src, err := os.ReadFile(filepath.Join(pkgDir, mod)) // #nosec G304 -- a file of the test setup
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(work, mod), src, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(work, mod), src, 0o644); err != nil { // #nosec G703 G306 -- a file of the test setup; the container runs as another user and must reach the folder
 			return err
 		}
 	}
@@ -31,15 +31,15 @@ func copySupport(pkgDir, work string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(work, "extract_cfg"), 0o777); err != nil {
+	if err := os.MkdirAll(filepath.Join(work, "extract_cfg"), 0o777); err != nil { // #nosec G301 -- the container runs as another user and must reach the folder
 		return err
 	}
 	for _, e := range ents {
-		b, err := os.ReadFile(filepath.Join(cfgDir, e.Name()))
+		b, err := os.ReadFile(filepath.Join(cfgDir, e.Name())) // #nosec G304 -- a file of the test setup
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(work, "extract_cfg", e.Name()), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(work, "extract_cfg", e.Name()), b, 0o644); err != nil { // #nosec G703 G306 -- a file of the test setup; the container runs as another user and must reach the folder
 			return err
 		}
 	}

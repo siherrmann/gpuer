@@ -2,12 +2,13 @@ package engine
 
 import (
 	"errors"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/graph"
 	"github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // ==============================================================================
@@ -73,39 +74,39 @@ func CreateActivationMemoryPlan(hiddenDim, intermediateDim, nHeads, nKVHeads, he
 	p := ActivationMemoryPlan{}
 
 	p.HiddenIn = uint64(curr)
-	curr += uint32(hiddenDim * batchSize)
+	curr += intconv.To[uint32](hiddenDim * batchSize)
 	p.NormIn = uint64(curr)
-	curr += uint32(hiddenDim * batchSize)
+	curr += intconv.To[uint32](hiddenDim * batchSize)
 	p.ActQ = uint64(curr)
-	curr += uint32(nHeads * headDim * batchSize)
+	curr += intconv.To[uint32](nHeads * headDim * batchSize)
 	p.ActK = uint64(curr)
-	curr += uint32(nKVHeads * headDim * batchSize)
+	curr += intconv.To[uint32](nKVHeads * headDim * batchSize)
 	p.ActV = uint64(curr)
-	curr += uint32(nKVHeads * headDim * batchSize)
+	curr += intconv.To[uint32](nKVHeads * headDim * batchSize)
 	p.AttnScores = uint64(curr)
-	curr += uint32(nHeads * attnSplits * (headDim + 2) * batchSize)
+	curr += intconv.To[uint32](nHeads * attnSplits * (headDim + 2) * batchSize)
 	p.AttnOut = uint64(curr)
-	curr += uint32(nHeads * headDim * batchSize)
+	curr += intconv.To[uint32](nHeads * headDim * batchSize)
 	p.PostAttnNorm = uint64(curr)
-	curr += uint32(hiddenDim * batchSize)
+	curr += intconv.To[uint32](hiddenDim * batchSize)
 	p.FFNIn = uint64(curr)
-	curr += uint32(hiddenDim * batchSize)
+	curr += intconv.To[uint32](hiddenDim * batchSize)
 	p.FFNGate = uint64(curr)
-	curr += uint32(intermediateDim * batchSize)
+	curr += intconv.To[uint32](intermediateDim * batchSize)
 	p.FFNUp = uint64(curr)
-	curr += uint32(intermediateDim * batchSize)
+	curr += intconv.To[uint32](intermediateDim * batchSize)
 	p.FFNActOut = uint64(curr)
-	curr += uint32(intermediateDim * batchSize)
+	curr += intconv.To[uint32](intermediateDim * batchSize)
 	p.FFNDownOut = uint64(curr)
-	curr += uint32(hiddenDim * batchSize)
+	curr += intconv.To[uint32](hiddenDim * batchSize)
 	p.PLEScratch = uint64(curr)
-	curr += uint32(pleFloats * batchSize)
+	curr += intconv.To[uint32](pleFloats * batchSize)
 	p.PLEGate = uint64(curr)
 	curr += uint32(pleGateFloats * batchSize)
 	p.HiddenOut = uint64(curr)
-	curr += uint32(hiddenDim * batchSize)
+	curr += intconv.To[uint32](hiddenDim * batchSize)
 	p.FinalNormWeights = uint64(curr)
-	curr += uint32(hiddenDim)
+	curr += intconv.To[uint32](hiddenDim)
 
 	p.TokenIds = uint64(curr)
 	curr += uint32(batchSize * 4)
@@ -300,7 +301,7 @@ func (r *VMRunner) ReadState(state *program.VMRuntimeState) error {
 	if r == nil || r.memory == nil || r.memory.StateBuffer() == nil || state == nil {
 		return nil
 	}
-	stateBytes := (*[unsafe.Sizeof(program.VMRuntimeState{})]byte)(unsafe.Pointer(state))[:]
+	stateBytes := membytes.OfValue(state)
 	return r.driver.MemcpyD2H(stateBytes, r.memory.StateBuffer())
 }
 
@@ -333,8 +334,8 @@ func (p ActivationMemoryPlan) WithLoRA(rows, rank, maxOut int) ActivationMemoryP
 		return p
 	}
 	p.LoRATmp = uint64(p.TotalAllocFloats)
-	p.LoRADelta = p.LoRATmp + uint64(rows*rank)
-	p.TotalAllocFloats = uint32(p.LoRADelta + uint64(rows*maxOut))
+	p.LoRADelta = p.LoRATmp + intconv.To[uint64](rows*rank)
+	p.TotalAllocFloats = intconv.To[uint32](p.LoRADelta + intconv.To[uint64](rows*maxOut))
 	return p
 }
 
@@ -348,9 +349,9 @@ func (p ActivationMemoryPlan) WithMoE(rows, experts, topK, expertInter, hidden i
 	}
 	sc := program.MoEScratchLayout(rows, topK)
 	p.MoELogits = uint64(p.TotalAllocFloats)
-	p.MoEScratch = p.MoELogits + uint64(rows*experts)
+	p.MoEScratch = p.MoELogits + intconv.To[uint64](rows*experts)
 	p.MoEAct = p.MoEScratch + sc.Floats
-	p.MoEY = p.MoEAct + uint64(rows*topK*expertInter)
-	p.TotalAllocFloats = uint32(p.MoEY + uint64(rows*topK*hidden))
+	p.MoEY = p.MoEAct + intconv.To[uint64](rows*topK*expertInter)
+	p.TotalAllocFloats = intconv.To[uint32](p.MoEY + intconv.To[uint64](rows*topK*hidden))
 	return p
 }

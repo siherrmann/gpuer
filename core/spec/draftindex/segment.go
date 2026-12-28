@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/storage/seglog"
 )
 
@@ -64,7 +66,7 @@ func (s *Segment) buildSamples() {
 		p := int(s.sa[i*sampleEvery])
 		l := min(sampleKey, s.N-p)
 		copy(s.samples[i*sampleKey:], s.tok[p:p+l])
-		s.samLen[i] = uint8(l)
+		s.samLen[i] = intconv.Wrap[uint8](l)
 	}
 }
 
@@ -113,11 +115,11 @@ func bytesU32(b []byte) []uint32 {
 	if len(b) == 0 {
 		return nil
 	}
-	if uintptr(unsafe.Pointer(&b[0]))%4 == 0 {
-		return unsafe.Slice((*uint32)(unsafe.Pointer(&b[0])), len(b)/4)
+	if uintptr(unsafe.Pointer(&b[0]))%4 == 0 { // #nosec G103 -- only the address is read, for the alignment or overlap check
+		return membytes.As[uint32](b)
 	}
 	out := make([]uint32, len(b)/4)
-	copy(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), len(b)), b)
+	copy(membytes.Of(out)[:len(b)], b)
 	return out
 }
 
@@ -126,7 +128,7 @@ func u32Bytes(s []uint32) []byte {
 	if len(s) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), len(s)*4)
+	return membytes.Of(s)
 }
 
 // readBytes reads [off, off+n) of the token or SA record through the page cache.

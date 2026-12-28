@@ -8,6 +8,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -502,7 +503,7 @@ func PlanWeightChunksWithLimit(perLayerBytes []int64, safetyBytes int64) (chunkO
 		offsetInChunk[i] = curChunkUsed
 		logicalOffset[i] = curLogical
 		curChunkUsed += sz
-		curLogical += uint64(sz)
+		curLogical += intconv.To[uint64](sz)
 	}
 	if curChunkUsed > 0 || len(chunkSizes) == 0 {
 		chunkSizes = append(chunkSizes, curChunkUsed)

@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/graph"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // row is one node's adjacency: len(to) edges, x holds len(to)*C channel values
@@ -118,7 +119,7 @@ func (v *View) CSR32() graph.CSR32 {
 			c.To = append(c.To, e.To)
 			c.W = append(c.W, e.W)
 		}
-		c.Off[u+1] = int32(len(c.To))
+		c.Off[u+1] = intconv.To[int32](len(c.To))
 	}
 	return c
 }

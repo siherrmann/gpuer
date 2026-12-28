@@ -1,6 +1,10 @@
 package agg
 
-import "math"
+import (
+	"math"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // Count is a counter. Bytes (1..8, default 8) is the encoded width; larger
 // values saturate in the codec (the in-memory state is a wrapping uint64, so
@@ -36,13 +40,13 @@ func (Sum) Width() int                  { return 8 }
 func (Sum) Version() uint8              { return 1 }
 func (Sum) Spec() []byte                { return spec(idSum, 1) }
 func (Sum) Put(dst []byte, s int64) []byte {
-	return putU(dst, uint64(s), 8)
+	return putU(dst, intconv.Wrap[uint64](s), 8)
 }
 func (Sum) Get(src []byte) (int64, int, error) {
 	if len(src) < 8 {
 		return 0, 0, ErrShort
 	}
-	return int64(getU(src, 8)), 8, nil
+	return intconv.Wrap[int64](getU(src, 8)), 8, nil
 }
 
 // Range is the state of MinMax. The identity has Min > Max (empty).
@@ -71,12 +75,12 @@ func (MinMax) Width() int                { return 16 }
 func (MinMax) Version() uint8            { return 1 }
 func (MinMax) Spec() []byte              { return spec(idMinMax, 1) }
 func (MinMax) Put(dst []byte, s Range) []byte {
-	dst = putU(dst, uint64(s.Min), 8)
-	return putU(dst, uint64(s.Max), 8)
+	dst = putU(dst, intconv.Wrap[uint64](s.Min), 8)
+	return putU(dst, intconv.Wrap[uint64](s.Max), 8)
 }
 func (MinMax) Get(src []byte) (Range, int, error) {
 	if len(src) < 16 {
 		return Range{}, 0, ErrShort
 	}
-	return Range{int64(getU(src, 8)), int64(getU(src[8:], 8))}, 16, nil
+	return Range{intconv.Wrap[int64](getU(src, 8)), intconv.Wrap[int64](getU(src[8:], 8))}, 16, nil
 }

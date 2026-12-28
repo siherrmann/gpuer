@@ -6,6 +6,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileSampling.go: CompileProgram's per-layer-embedding opcode,
@@ -45,19 +46,19 @@ func compilePLEUpdate(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 		totalN := pleDimM * pleDimN
 		return []plannedCmd{{
 			kernel: backend.KERNEL_PLE_PROJ_WMMA,
-			grid:   [3]uint32{uint32((totalN + 63) / 64), 8, 1}, tg: [3]uint32{256, 1, 1},
+			grid:   [3]uint32{intconv.Wrap[uint32]((totalN + 63) / 64), 8, 1}, tg: [3]uint32{256, 1, 1},
 			bufArgs: []backend.DevicePtr{
 				actF(bufs, op.InAOffset, pleDimK), bufs.PLEModelProj, actF(bufs, op.OutOffset, pleDimM*pleDimN), bufs.State,
 			},
-			constOffsets: []int64{pool.add(uint32(pleDimM)), pool.add(uint32(pleDimN)), pool.add(uint32(pleDimK)), pool.add(projScale)},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](pleDimM)), pool.add(intconv.Wrap[uint32](pleDimN)), pool.add(intconv.Wrap[uint32](pleDimK)), pool.add(projScale)},
 			barrierAfter: true,
 		}, {
 			kernel: backend.KERNEL_PLE_FINISH,
-			grid:   [3]uint32{uint32(pleDimM), 16, 1}, tg: [3]uint32{256, 1, 1},
+			grid:   [3]uint32{intconv.Wrap[uint32](pleDimM), 16, 1}, tg: [3]uint32{256, 1, 1},
 			bufArgs: []backend.DevicePtr{
 				actF(bufs, op.IndexOffset, 1), bufs.PLETokenEmbd, bufs.PLEProjNorm, actF(bufs, op.OutOffset, pleDimM*pleDimN), bufs.State,
 			},
-			constOffsets: []int64{pool.add(uint32(pleDimM)), pool.add(uint32(pleDimN)), pool.add(op.Flags)},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](pleDimM)), pool.add(intconv.Wrap[uint32](pleDimN)), pool.add(op.Flags)},
 			barrierAfter: true,
 		}}, 1, nil
 	}
@@ -66,29 +67,29 @@ func compilePLEUpdate(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 		// (fp32 arithmetic like the scalar kernel) instead of once per row; the finish kernel is
 		// shared with the prefill-tile form.
 		totalN := pleDimM * pleDimN
-		pleBlocks := uint32((totalN + 7) / 8)
+		pleBlocks := intconv.Wrap[uint32]((totalN + 7) / 8)
 		return []plannedCmd{{
 			kernel: backend.KERNEL_PLE_PROJ_GEMV,
 			grid:   [3]uint32{pleBlocks, 1, 1}, tg: [3]uint32{256, 1, 1},
 			bufArgs: []backend.DevicePtr{
 				actF(bufs, op.InAOffset, pleDimK), bufs.PLEModelProj, actF(bufs, op.OutOffset, pleDimM*pleDimN), bufs.State,
 			},
-			constOffsets: []int64{pool.add(uint32(pleDimM)), pool.add(uint32(pleDimN)), pool.add(uint32(pleDimK)), pool.add(projScale)},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](pleDimM)), pool.add(intconv.Wrap[uint32](pleDimN)), pool.add(intconv.Wrap[uint32](pleDimK)), pool.add(projScale)},
 			barrierAfter: true,
 		}, {
 			kernel: backend.KERNEL_PLE_FINISH,
-			grid:   [3]uint32{uint32(pleDimM), 16, 1}, tg: [3]uint32{256, 1, 1},
+			grid:   [3]uint32{intconv.Wrap[uint32](pleDimM), 16, 1}, tg: [3]uint32{256, 1, 1},
 			bufArgs: []backend.DevicePtr{
 				actF(bufs, op.IndexOffset, 1), bufs.PLETokenEmbd, bufs.PLEProjNorm, actF(bufs, op.OutOffset, pleDimM*pleDimN), bufs.State,
 			},
-			constOffsets: []int64{pool.add(uint32(pleDimM)), pool.add(uint32(pleDimN)), pool.add(op.Flags)},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](pleDimM)), pool.add(intconv.Wrap[uint32](pleDimN)), pool.add(op.Flags)},
 			barrierAfter: true,
 		}}, 1, nil
 	}
 	if pleDimN > plePerLaneDims*32 {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_PLE_UPDATE at index %d: ple_update_batched_kernel takes a per-layer width up to %d, got %d", i, plePerLaneDims*32, pleDimN)
 	}
-	pleGroups := uint32(driver.CoreCount())
+	pleGroups := intconv.To[uint32](driver.CoreCount())
 	if pleGroups == 0 {
 		pleGroups = 16
 	}
@@ -101,7 +102,7 @@ func compilePLEUpdate(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 			actF(bufs, op.OutOffset, pleDimM*pleDimN), bufs.State,
 		},
 		constOffsets: []int64{
-			pool.add(uint32(pleDimM)), pool.add(uint32(pleDimN)), pool.add(uint32(pleDimK)),
+			pool.add(intconv.Wrap[uint32](pleDimM)), pool.add(intconv.Wrap[uint32](pleDimN)), pool.add(intconv.Wrap[uint32](pleDimK)),
 			pool.add(projScale), pool.add(op.Flags),
 		},
 		barrierAfter: true,

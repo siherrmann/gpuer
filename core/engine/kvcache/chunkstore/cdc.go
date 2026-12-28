@@ -1,5 +1,7 @@
 package chunkstore
 
+import "github.com/siherrmann/gpuer/core/intconv"
+
 // Content-defined chunking over token IDs.
 //
 // Free chunks follow natural units the caller supplies (document, file, tool
@@ -27,7 +29,7 @@ func splitmix(x uint64) uint64 {
 }
 
 // gear maps a token ID to a 64-bit pseudo-random value.
-func gear(t int32) uint64 { return splitmix(uint64(uint32(t)) | 1<<40) }
+func gear(t int32) uint64 { return splitmix(uint64(intconv.Wrap[uint32](t)) | 1<<40) }
 
 // ChunkBoundaries splits toks and returns the END offset of every chunk (the
 // last one is len(toks)). forced are caller supplied boundaries (offsets into
@@ -60,7 +62,7 @@ func ChunkBoundaries(toks []int32, p CDCParams, forced []int) []int {
 		return n
 	}
 	// The hash fires with probability 1/mod per position once Min tokens are in.
-	mod := uint64(p.Target - p.Min)
+	mod := intconv.To[uint64](p.Target - p.Min)
 	var out []int
 	start := 0
 	for start < n {

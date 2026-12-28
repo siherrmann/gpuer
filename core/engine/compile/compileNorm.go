@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -43,7 +44,7 @@ func compileRMSNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 		if op.Flags&program.RMS_NORM_WEIGHT_IN_ACT_POOL_BIT != 0 {
 			return actF(bufs, op.InBOffset, op.DimM)
 		}
-		return wByte(bufs, op.InBOffset, uint32(op.DimM)*4)
+		return wByte(bufs, op.InBOffset, intconv.Wrap[uint32](op.DimM)*4)
 	}
 	if op.Flags&program.RMS_NORM_ADD_RESIDUAL_BIT != 0 {
 		return []plannedCmd{{
@@ -54,7 +55,7 @@ func compileRMSNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 				actF(bufs, op.OutOffset, op.DimM), actF(bufs, op.IndexOffset, op.DimM),
 			},
 			constOffsets: []int64{
-				pool.add(uint32(op.DimM)),
+				pool.add(intconv.Wrap[uint32](op.DimM)),
 				pool.add(uint32(op.Flags & 0xFF)),
 				pool.add(op.ScalarParam1),
 			},
@@ -69,7 +70,7 @@ func compileRMSNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 		grid:   [3]uint32{batchM, 1, 1}, tg: [3]uint32{ADD_NORM_THREADS, 1, 1},
 		bufArgs: []backend.DevicePtr{actF(bufs, op.InAOffset, op.DimM), weightArg(), actF(bufs, op.OutOffset, op.DimM)},
 		constOffsets: []int64{
-			pool.add(uint32(op.DimM)),
+			pool.add(intconv.Wrap[uint32](op.DimM)),
 			pool.add(uint32(op.Flags & 0xFF)),
 			pool.add(op.ScalarParam1),
 		},
@@ -91,12 +92,12 @@ func compileLayerNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 		grid:   [3]uint32{rows, 1, 1}, tg: [3]uint32{32, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, n),
-			wByte(bufs, op.InBOffset, uint32(op.DimM)*4),
-			wByte(bufs, op.AuxOffset, uint32(op.DimM)*4),
+			wByte(bufs, op.InBOffset, intconv.Wrap[uint32](op.DimM)*4),
+			wByte(bufs, op.AuxOffset, intconv.Wrap[uint32](op.DimM)*4),
 			actF(bufs, op.OutOffset, n),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(op.DimM)), pool.add(op.ScalarParam1),
+			pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(op.ScalarParam1),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -106,11 +107,11 @@ func compileLayerNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 // and reports how many micro-ops it consumed.
 func compileQKNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	nHeads := uint32(op.DimN)
-	nKVHeads := uint32(op.DimM)
-	headDim := uint32(op.DimK)
-	qElems := int32(nHeads * headDim)
-	kElems := int32(nKVHeads * headDim)
+	nHeads := intconv.Wrap[uint32](op.DimN)
+	nKVHeads := intconv.Wrap[uint32](op.DimM)
+	headDim := intconv.Wrap[uint32](op.DimK)
+	qElems := intconv.Wrap[int32](nHeads * headDim)
+	kElems := intconv.Wrap[int32](nKVHeads * headDim)
 	var vArg backend.DevicePtr
 	if op.ScalarParam2 > 0 {
 		vArg = actF(bufs, uint64(op.ScalarParam2), kElems)
@@ -162,9 +163,9 @@ func compileQKNorm(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *co
 // and reports how many micro-ops it consumed.
 func compileL2NormQK(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	seqLen := uint32(op.DimM)
-	numHeads := uint32(op.DimN)
-	headDim := uint32(op.DimK)
+	seqLen := intconv.Wrap[uint32](op.DimM)
+	numHeads := intconv.Wrap[uint32](op.DimN)
+	headDim := intconv.Wrap[uint32](op.DimK)
 	totalRows := seqLen * numHeads
 	groups := minU32(totalRows, 1024)
 	if groups == 0 {
@@ -174,7 +175,7 @@ func compileL2NormQK(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 		kernel: backend.KERNEL_L2NORM_QK,
 		grid:   [3]uint32{groups, 1, 1}, tg: [3]uint32{32, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.OutOffset, int32(totalRows*headDim)),
+			actF(bufs, op.OutOffset, intconv.Wrap[int32](totalRows*headDim)),
 		},
 		constOffsets: []int64{
 			pool.add(seqLen), pool.add(numHeads), pool.add(headDim), pool.add(op.ScalarParam1),
@@ -193,7 +194,7 @@ func compileAddResidual(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 			nx.InAOffset == op.OutOffset &&
 			nx.DimK > 0 && op.DimM == nx.DimM*nx.DimK &&
 			nx.Flags&^(uint32(0xFF)|program.RMS_NORM_WEIGHT_IN_ACT_POOL_BIT) == 0 {
-			normWeight := wByte(bufs, nx.InBOffset, uint32(nx.DimM)*4)
+			normWeight := wByte(bufs, nx.InBOffset, intconv.Wrap[uint32](nx.DimM)*4)
 			if nx.Flags&program.RMS_NORM_WEIGHT_IN_ACT_POOL_BIT != 0 {
 				normWeight = actF(bufs, nx.InBOffset, nx.DimM)
 			}
@@ -208,7 +209,7 @@ func compileAddResidual(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 					actF(bufs, nx.OutOffset, op.DimM),
 				},
 				constOffsets: []int64{
-					pool.add(uint32(nx.DimM)),
+					pool.add(intconv.Wrap[uint32](nx.DimM)),
 					pool.add(uint32(nx.Flags & 0xFF)),
 					pool.add(nx.ScalarParam1),
 					pool.add(op.ScalarParam1),
@@ -219,9 +220,9 @@ func compileAddResidual(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_ADD_SCALED,
-		grid:   [3]uint32{uint32((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32]((op.DimM + 1023) / 1024), 1, 1}, tg: [3]uint32{1024, 1, 1},
 		bufArgs:      []backend.DevicePtr{actF(bufs, op.InAOffset, op.DimM), actF(bufs, op.InBOffset, op.DimM), actF(bufs, op.OutOffset, op.DimM)},
-		constOffsets: []int64{pool.add(uint32(op.DimM)), pool.add(op.ScalarParam1)},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(op.ScalarParam1)},
 		barrierAfter: true,
 	}}, 1, nil
 }

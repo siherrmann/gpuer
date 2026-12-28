@@ -5,9 +5,9 @@ package math
 import (
 	"fmt"
 	"sync"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/platform/metal"
 )
 
@@ -75,7 +75,7 @@ func (e *MathEngine) getZeroBias(channels int) backend.DevicePtr {
 	zeroBias := make([]float32, channels)
 	dummy, errAlloc := e.driver.Alloc(int64(channels * 4))
 	if errAlloc == nil && dummy != nil {
-		_ = e.driver.MemcpyH2D(dummy, unsafe.Slice((*byte)(unsafe.Pointer(&zeroBias[0])), channels*4))
+		_ = e.driver.MemcpyH2D(dummy, membytes.Of(zeroBias)[:channels*4])
 		e.zeroBiasCache[channels] = dummy
 		return dummy
 	}
@@ -426,7 +426,7 @@ func float32ToBytes(slice []float32) []byte {
 	if len(slice) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&slice[0])), len(slice)*4)
+	return membytes.Of(slice)
 }
 
 // mgConvOCTile mirrors MG_CONV_OC_TILE of nn.metal: the output channels of one of the 4 slots a conv2d_kernel

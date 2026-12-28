@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileHadamard lowers the OP_HADAMARD micro-op at i to its kernel commands
@@ -30,12 +31,12 @@ func compileHadamard(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_HADAMARD_TRANSFORM,
-		grid:   [3]uint32{uint32(width / block), uint32(rows), 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32](width / block), uint32(rows), 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, rows*width), actF(bufs, op.OutOffset, rows*width), signs,
 		},
 		constOffsets: []int64{
-			pool.add(uint32(rows)), pool.add(uint32(width)), pool.add(uint32(block)), pool.add(op.Flags), pool.add(perm),
+			pool.add(uint32(rows)), pool.add(intconv.Wrap[uint32](width)), pool.add(uint32(block)), pool.add(op.Flags), pool.add(perm),
 		},
 		barrierAfter: true,
 	}}, 1, nil

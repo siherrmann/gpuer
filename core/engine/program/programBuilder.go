@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -167,7 +168,7 @@ func (b *ProgramBuilder) RMSNormBatched(inOffset, weightOffset, outOffset uint64
 		InAOffset:    inOffset,
 		InBOffset:    weightOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(dim),
+		DimM:         intconv.To[int32](dim),
 		DimK:         int32(batchSize),
 		ScalarParam1: eps,
 		Flags:        normType,
@@ -198,7 +199,7 @@ func (b *ProgramBuilder) RMSNormBatchedWithResidualAdd(inOffset, weightOffset, o
 		InBOffset:    weightOffset,
 		OutOffset:    outOffset,
 		IndexOffset:  residualOffset,
-		DimM:         int32(dim),
+		DimM:         intconv.To[int32](dim),
 		DimK:         int32(batchSize),
 		ScalarParam1: eps,
 		Flags:        normType | RMS_NORM_ADD_RESIDUAL_BIT,
@@ -228,7 +229,7 @@ func (b *ProgramBuilder) LayerNorm(inOffset, gammaOffset, betaOffset, outOffset 
 		InBOffset:    gammaOffset,
 		AuxOffset:    betaOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(dim),
+		DimM:         intconv.To[int32](dim),
 		DimK:         int32(rows),
 		ScalarParam1: eps,
 	})
@@ -246,12 +247,12 @@ func (b *ProgramBuilder) QKVNorm(qOffset, kOffset, vOffset, wQNormOffset, wKNorm
 		InAOffset:    kOffset,
 		InBOffset:    wQNormOffset,
 		AuxOffset:    wKNormOffset,
-		DimN:         int32(nHeads),
-		DimM:         int32(nKVHeads),
-		DimK:         int32(headDim),
+		DimN:         intconv.To[int32](nHeads),
+		DimM:         intconv.To[int32](nKVHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: eps,
 		ScalarParam2: float32(vOffset),
-		Flags:        uint32(normType),
+		Flags:        intconv.To[uint32](normType),
 	})
 	return b
 }
@@ -266,7 +267,7 @@ func (b *ProgramBuilder) QKVNorm(qOffset, kOffset, vOffset, wQNormOffset, wKNorm
 
 // QKVNormWithVCacheFusion appends the OP_QK_NORM micro-op: per-head RMS normalisation of Q and K.
 func (b *ProgramBuilder) QKVNormWithVCacheFusion(qOffset, kOffset, vOffset, wQNormOffset, wKNormOffset uint64, nHeads, nKVHeads, headDim int, eps float32, normType int, vCacheOffset uint64, windowSize int, circular bool) *ProgramBuilder {
-	flags := uint32(normType) | QK_NORM_FUSE_V_CACHE_BIT
+	flags := intconv.To[uint32](normType) | QK_NORM_FUSE_V_CACHE_BIT
 	if circular {
 		flags |= QK_NORM_CIRCULAR_BIT
 	}
@@ -277,9 +278,9 @@ func (b *ProgramBuilder) QKVNormWithVCacheFusion(qOffset, kOffset, vOffset, wQNo
 		InBOffset:    wQNormOffset,
 		AuxOffset:    wKNormOffset,
 		IndexOffset:  vCacheOffset,
-		DimN:         int32(nHeads),
-		DimM:         int32(nKVHeads),
-		DimK:         int32(headDim),
+		DimN:         intconv.To[int32](nHeads),
+		DimM:         intconv.To[int32](nKVHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: eps,
 		ScalarParam2: float32(vOffset),
 		ScalarParam3: float32(windowSize),
@@ -294,9 +295,9 @@ func (b *ProgramBuilder) RoPE(qOffset, kOffset uint64, nHeads, nKVHeads, headDim
 		OpCode:       uint32(OP_RO_PE_ROTATE),
 		OutOffset:    qOffset,
 		InAOffset:    kOffset,
-		DimN:         int32(nHeads),
-		DimM:         int32(nKVHeads),
-		DimK:         int32(headDim),
+		DimN:         intconv.To[int32](nHeads),
+		DimM:         intconv.To[int32](nKVHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: thetaBase,
 	})
 	return b
@@ -330,7 +331,7 @@ func (b *ProgramBuilder) RoPEAdvanced(qOffset, kOffset uint64, nHeads, nKVHeads,
 	}
 	auxOff := uint64(0)
 	if cfg.Mode == RO_PE_2_D_SPATIAL {
-		auxOff = uint64((uint32(cfg.SpatialH) << 16) | (uint32(cfg.SpatialW) & 0xFFFF))
+		auxOff = uint64((intconv.To[uint32](cfg.SpatialH) << 16) | (intconv.To[uint32](cfg.SpatialW) & 0xFFFF))
 	}
 	flags := uint32(cfg.Mode)
 	indexOff := uint64(0)
@@ -340,7 +341,7 @@ func (b *ProgramBuilder) RoPEAdvanced(qOffset, kOffset uint64, nHeads, nKVHeads,
 			flags |= RO_PE_CIRCULAR_BIT
 		}
 		auxOff = cfg.KCacheOffset
-		indexOff = uint64(cfg.WindowSize)
+		indexOff = intconv.To[uint64](cfg.WindowSize)
 	} else if cfg.BatchedDecode {
 		flags |= RO_PE_BATCHED_DECODE_BIT
 	}
@@ -350,9 +351,9 @@ func (b *ProgramBuilder) RoPEAdvanced(qOffset, kOffset uint64, nHeads, nKVHeads,
 		InAOffset:    kOffset,
 		AuxOffset:    auxOff,
 		IndexOffset:  indexOff,
-		DimN:         int32(nHeads),
-		DimM:         int32(nKVHeads),
-		DimK:         int32(headDim),
+		DimN:         intconv.To[int32](nHeads),
+		DimM:         intconv.To[int32](nKVHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: theta,
 		ScalarParam2: float32(rotDim),
 		Flags:        flags,
@@ -382,7 +383,7 @@ func (cfg RoPEConfig) axisPad(rotDim int) (pad [8]uint32, err error) {
 	if t < 0 || h < 0 || w < 0 || h+w == 0 || cfg.AxisRows < 1 {
 		return pad, fmt.Errorf("RoPEConfig: %d and %d of %d frequencies for the T and H axes over %d rows", t, h, rotDim/2, cfg.AxisRows)
 	}
-	return [8]uint32{uint32(h), uint32(w), uint32(cfg.AxisRows)}, nil
+	return [8]uint32{intconv.To[uint32](h), intconv.To[uint32](w), intconv.To[uint32](cfg.AxisRows)}, nil
 }
 
 func (b *ProgramBuilder) RoPE2D(qOffset, kOffset uint64, nHeads, nKVHeads, headDim, spatialH, spatialW int, thetaBase float32) *ProgramBuilder {
@@ -400,9 +401,9 @@ func (b *ProgramBuilder) MRoPE(qOffset, kOffset uint64, nHeads, nKVHeads, headDi
 		OpCode:       uint32(OP_M_RO_PE_ROTATE),
 		InAOffset:    qOffset,
 		InBOffset:    kOffset,
-		DimN:         int32(nHeads),
-		DimM:         int32(nKVHeads),
-		DimK:         int32(headDim),
+		DimN:         intconv.To[int32](nHeads),
+		DimM:         intconv.To[int32](nKVHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: thetaBase,
 		ScalarParam2: float32(sections[0]),
 		ScalarParam3: float32(sections[1]),
@@ -440,8 +441,8 @@ func (b *ProgramBuilder) kvStore(kOffset, vOffset, kCacheOffset, vCacheOffset ui
 		InBOffset:    vOffset,
 		AuxOffset:    kCacheOffset,
 		OutOffset:    vCacheOffset,
-		DimM:         int32(nKVHeads),
-		DimK:         int32(headDim),
+		DimM:         intconv.To[int32](nKVHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam2: float32(windowSize),
 		Flags:        flags,
 	})
@@ -471,7 +472,7 @@ func (b *ProgramBuilder) FlashAttentionBatchedDecodeSplit(qOffset, kCacheOffset,
 // FlashAttentionBatchedDecodeSplitRing is FlashAttentionBatchedDecodeSplit over a
 // cache whose layer region is a ring of ringSlots positions per head (0 = linear).
 func (b *ProgramBuilder) FlashAttentionBatchedDecodeSplitRing(qOffset, kCacheOffset, vCacheOffset, attnOutOffset, partialsOffset uint64, batch, nHeads, nKVHeads, headDim int, scale, softcap float32, windowSize, ringSlots int) *ProgramBuilder {
-	baseFlags := uint32(windowSize) & FLASH_WINDOW_MASK
+	baseFlags := intconv.To[uint32](windowSize) & FLASH_WINDOW_MASK
 	baseFlags |= FLASH_BATCHED_DECODE_BIT
 	if batch < 1 {
 		batch = 1
@@ -483,16 +484,16 @@ func (b *ProgramBuilder) FlashAttentionBatchedDecodeSplitRing(qOffset, kCacheOff
 			InBOffset:    vCacheOffset,
 			AuxOffset:    kCacheOffset,
 			OutOffset:    attnOutOffset,
-			DimN:         int32(nHeads),
-			DimM:         int32(nKVHeads),
-			DimK:         int32(headDim),
+			DimN:         intconv.To[int32](nHeads),
+			DimM:         intconv.To[int32](nKVHeads),
+			DimK:         intconv.To[int32](headDim),
 			ScalarParam1: scale,
 			ScalarParam2: softcap,
 			Flags:        baseFlags | extra,
 			IndexOffset:  partialsOffset,
 		}
-		op.Pad[0] = uint32(batch)
-		op.Pad[1] = uint32(ringSlots)
+		op.Pad[0] = intconv.To[uint32](batch)
+		op.Pad[1] = intconv.To[uint32](ringSlots)
 		return op
 	}
 	b.bytecode = append(b.bytecode, mk(FLASH_SPLIT_PARTIAL_BIT), mk(FLASH_SPLIT_MERGE_BIT))
@@ -506,8 +507,8 @@ func (b *ProgramBuilder) DenseGEMV(inOffset, weightOffset, outOffset uint64, inD
 		InAOffset: inOffset,
 		InBOffset: weightOffset,
 		OutOffset: outOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
 	})
 	return b
 }
@@ -518,8 +519,8 @@ func (b *ProgramBuilder) Q4KGEMV(inOffset, weightOffset, outOffset uint64, inDim
 		InAOffset: inOffset,
 		InBOffset: weightOffset,
 		OutOffset: outOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
 	})
 	return b
 }
@@ -530,8 +531,8 @@ func (b *ProgramBuilder) Q6KGEMV(inOffset, weightOffset, outOffset uint64, inDim
 		InAOffset: inOffset,
 		InBOffset: weightOffset,
 		OutOffset: outOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
 	})
 	return b
 }
@@ -563,9 +564,9 @@ func (b *ProgramBuilder) QuantizedGEMVPinnedSplit(inOffset, weightOffset, outOff
 		InBOffset: weightOffset,
 		OutOffset: outOffset,
 		AuxOffset: pinnedOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
-		DimK:      int32(pinnedRows),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
+		DimK:      intconv.To[int32](pinnedRows),
 		Flags:     fl,
 	})
 	return b
@@ -594,9 +595,9 @@ func (b *ProgramBuilder) QuantizedGEMMActB(inOffset, bOffset, outOffset uint64,
 		InAOffset: inOffset,
 		InBOffset: bOffset,
 		OutOffset: outOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
-		DimK:      int32(batchM),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
+		DimK:      intconv.To[int32](batchM),
 		Flags:     uint32(QUANT_FP_32) | GEMM_B_IN_ACT_POOL_BIT,
 	})
 	return b
@@ -610,8 +611,8 @@ func (b *ProgramBuilder) Q4KGEMVWithResidualAdd(inOffset, weightOffset, outOffse
 		InBOffset:   weightOffset,
 		OutOffset:   outOffset,
 		IndexOffset: residualOffset,
-		DimM:        int32(inDim),
-		DimN:        int32(outDim),
+		DimM:        intconv.To[int32](inDim),
+		DimN:        intconv.To[int32](outDim),
 		Flags:       GEMV_RESIDUAL_ADD_BIT,
 	})
 	return b
@@ -629,8 +630,8 @@ func (b *ProgramBuilder) QuantizedGEMV(inOffset, weightOffset, outOffset uint64,
 		InAOffset: inOffset,
 		InBOffset: weightOffset,
 		OutOffset: outOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
 		Flags:     uint32(quantType),
 	})
 	return b
@@ -642,9 +643,9 @@ func (b *ProgramBuilder) Q4KGEMM(inOffset, weightOffset, outOffset uint64, batch
 		InAOffset: inOffset,
 		InBOffset: weightOffset,
 		OutOffset: outOffset,
-		DimK:      int32(batchM),
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
+		DimK:      intconv.To[int32](batchM),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
 	})
 	return b
 }
@@ -665,9 +666,9 @@ func (b *ProgramBuilder) QuantizedGEMM(inOffset, weightOffset, outOffset uint64,
 			InAOffset: inOffset,
 			InBOffset: weightOffset,
 			OutOffset: outOffset,
-			DimM:      int32(inDim),
-			DimN:      int32(outDim),
-			DimK:      int32(batchM),
+			DimM:      intconv.To[int32](inDim),
+			DimN:      intconv.To[int32](outDim),
+			DimK:      intconv.To[int32](batchM),
 			Flags:     uint32(quantType),
 		})
 		return b
@@ -681,9 +682,9 @@ func (b *ProgramBuilder) Q6KGEMM(inOffset, weightOffset, outOffset uint64, batch
 		InAOffset: inOffset,
 		InBOffset: weightOffset,
 		OutOffset: outOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
-		DimK:      int32(batchM),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
+		DimK:      intconv.To[int32](batchM),
 	})
 	return b
 }
@@ -694,9 +695,9 @@ func (b *ProgramBuilder) DenseGEMM(inOffset, weightOffset, outOffset uint64, bat
 		InAOffset: inOffset,
 		InBOffset: weightOffset,
 		OutOffset: outOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
-		DimK:      int32(batchM),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
+		DimK:      intconv.To[int32](batchM),
 	})
 	return b
 }
@@ -708,7 +709,7 @@ func (b *ProgramBuilder) GeGLU(gateOffset, upOffset, outOffset uint64, dim int) 
 		InAOffset: gateOffset,
 		InBOffset: upOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -719,7 +720,7 @@ func (b *ProgramBuilder) SwiGLU(gateOffset, upOffset, outOffset uint64, dim int)
 		InAOffset: gateOffset,
 		InBOffset: upOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -734,7 +735,7 @@ func (b *ProgramBuilder) QuickGELUPlain(inOffset, outOffset uint64, dim int) *Pr
 		OpCode:    uint32(OP_QUICK_GELU),
 		InAOffset: inOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 		Flags:     QUICK_GELU_PLAIN_BIT,
 	})
 	return b
@@ -746,7 +747,7 @@ func (b *ProgramBuilder) QuickGELU(gateOffset, upOffset, outOffset uint64, dim i
 		InAOffset: gateOffset,
 		InBOffset: upOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -757,7 +758,7 @@ func (b *ProgramBuilder) ReGLU(gateOffset, upOffset, outOffset uint64, dim int) 
 		InAOffset: gateOffset,
 		InBOffset: upOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -770,7 +771,7 @@ func (b *ProgramBuilder) GELU(inOffset, outOffset uint64, dim int) *ProgramBuild
 		OpCode:    uint32(OP_GELU),
 		InAOffset: inOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -783,7 +784,7 @@ func (b *ProgramBuilder) SiLU(inOffset, outOffset uint64, dim int) *ProgramBuild
 		OpCode:    uint32(OP_SI_LU),
 		InAOffset: inOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -796,7 +797,7 @@ func (b *ProgramBuilder) Sigmoid(inOffset, outOffset uint64, dim int) *ProgramBu
 		OpCode:    uint32(OP_SIGMOID),
 		InAOffset: inOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -807,7 +808,7 @@ func (b *ProgramBuilder) ElementwiseMul(inAOffset, inBOffset, outOffset uint64, 
 		InAOffset: inAOffset,
 		InBOffset: inBOffset,
 		OutOffset: outOffset,
-		DimM:      int32(dim),
+		DimM:      intconv.To[int32](dim),
 	})
 	return b
 }
@@ -822,7 +823,7 @@ func (b *ProgramBuilder) ResidualAdd(inAOffset, inBOffset, outOffset uint64, dim
 		InAOffset:    inAOffset,
 		InBOffset:    inBOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(dim),
+		DimM:         intconv.To[int32](dim),
 		ScalarParam1: scaleB,
 	})
 	return b
@@ -839,7 +840,7 @@ func (b *ProgramBuilder) AddBias(inOffset, biasByteOffset, outOffset uint64, row
 		InBOffset: biasByteOffset,
 		OutOffset: outOffset,
 		DimM:      int32(rows),
-		DimN:      int32(cols),
+		DimN:      intconv.To[int32](cols),
 	})
 	return b
 }
@@ -849,7 +850,7 @@ func (b *ProgramBuilder) Scale(inOffset, outOffset uint64, dim int, scale float3
 		OpCode:       uint32(OP_SCALE),
 		InAOffset:    inOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(dim),
+		DimM:         intconv.To[int32](dim),
 		ScalarParam1: scale,
 	})
 	return b
@@ -864,9 +865,9 @@ func (b *ProgramBuilder) PLEUpdateWithScale(hiddenInOffset, pleScratchOffset, to
 		InAOffset:    hiddenInOffset,
 		IndexOffset:  tokenIdsOffset,
 		OutOffset:    pleScratchOffset,
-		DimM:         int32(numLayers),
-		DimN:         int32(pleDim),
-		DimK:         int32(hiddenDim),
+		DimM:         intconv.To[int32](numLayers),
+		DimN:         intconv.To[int32](pleDim),
+		DimK:         intconv.To[int32](hiddenDim),
 		ScalarParam1: projScale,
 		Flags:        uint32(quantType),
 	})
@@ -925,9 +926,9 @@ func (b *ProgramBuilder) CausalConv1DSiLU(mixedInOffset, convWeightOffset, histo
 		InBOffset:    convWeightOffset,
 		AuxOffset:    historyOffset,
 		OutOffset:    mixedOutOffset,
-		DimM:         int32(numRows),
-		DimN:         int32(convDim),
-		DimK:         int32(convKernel),
+		DimM:         intconv.To[int32](numRows),
+		DimN:         intconv.To[int32](convDim),
+		DimK:         intconv.To[int32](convKernel),
 		ScalarParam1: float32(rowsPerSeq),
 	})
 	return b
@@ -938,9 +939,9 @@ func (b *ProgramBuilder) L2NormQK(qkOffset uint64, seqLen, numHeads, headDim int
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode:       uint32(OP_L_2_NORM_QK),
 		OutOffset:    qkOffset,
-		DimM:         int32(seqLen),
-		DimN:         int32(numHeads),
-		DimK:         int32(headDim),
+		DimM:         intconv.To[int32](seqLen),
+		DimN:         intconv.To[int32](numHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: eps,
 	})
 	return b
@@ -955,9 +956,9 @@ func (b *ProgramBuilder) GatedDeltaRule(stateOffset, qkvBetaAlphaZBaseOffset, ss
 		InAOffset:    qkvBetaAlphaZBaseOffset,
 		InBOffset:    ssmABiasNormOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(numVHeads),
-		DimN:         int32(numKHeads),
-		DimK:         int32(headDim),
+		DimM:         intconv.To[int32](numVHeads),
+		DimN:         intconv.To[int32](numKHeads),
+		DimK:         intconv.To[int32](headDim),
 		ScalarParam1: float32(rowsPerSeq),
 		ScalarParam2: normEps,
 		ScalarParam3: float32(batchB),
@@ -973,9 +974,9 @@ func (b *ProgramBuilder) DeinterleaveHalves(inOffset, outAOffset, outBOffset uin
 		InAOffset: inOffset,
 		OutOffset: outAOffset,
 		AuxOffset: outBOffset,
-		DimM:      int32(seqLen),
-		DimN:      int32(numHeads),
-		DimK:      int32(headDim),
+		DimM:      intconv.To[int32](seqLen),
+		DimN:      intconv.To[int32](numHeads),
+		DimK:      intconv.To[int32](headDim),
 	})
 	return b
 }
@@ -986,9 +987,9 @@ func (b *ProgramBuilder) DeinterleaveQKV(inOffset, outOffset uint64, rows, keyDi
 		OpCode:    uint32(OP_DEINTERLEAVE_QKV),
 		InAOffset: inOffset,
 		OutOffset: outOffset,
-		DimM:      int32(rows),
-		DimN:      int32(keyDim),
-		DimK:      int32(valueDim),
+		DimM:      intconv.To[int32](rows),
+		DimN:      intconv.To[int32](keyDim),
+		DimK:      intconv.To[int32](valueDim),
 	})
 	return b
 }
@@ -1036,12 +1037,12 @@ func (b *ProgramBuilder) GroupNorm(inOffset, gammaOffset, betaOffset, outOffset 
 		InBOffset:    gammaOffset,
 		AuxOffset:    betaOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(channels),
-		DimN:         int32(height),
-		DimK:         int32(width),
+		DimM:         intconv.To[int32](channels),
+		DimN:         intconv.To[int32](height),
+		DimK:         intconv.To[int32](width),
 		ScalarParam1: eps,
 		Flags:        flags,
-		Pad:          [8]uint32{uint32(batch)},
+		Pad:          [8]uint32{intconv.To[uint32](batch)},
 	})
 	return b
 }
@@ -1056,11 +1057,11 @@ func (b *ProgramBuilder) NearestUpsample2D(inOffset, outOffset uint64,
 		OpCode:    uint32(OP_UPSAMPLE_2_D),
 		InAOffset: inOffset,
 		OutOffset: outOffset,
-		DimM:      int32(channels),
-		DimN:      int32(inH),
-		DimK:      int32(inW),
+		DimM:      intconv.To[int32](channels),
+		DimN:      intconv.To[int32](inH),
+		DimK:      intconv.To[int32](inW),
 		Flags:     uint32(scaleFactor),
-		Pad:       [8]uint32{uint32(batch)},
+		Pad:       [8]uint32{intconv.To[uint32](batch)},
 	})
 	return b
 }
@@ -1073,7 +1074,7 @@ func (b *ProgramBuilder) CFGGuidance(condOffset, uncondOffset, outOffset uint64,
 		InAOffset:    condOffset,
 		InBOffset:    uncondOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(numElements),
+		DimM:         intconv.To[int32](numElements),
 		ScalarParam1: scale,
 	})
 	return b
@@ -1086,7 +1087,7 @@ func (b *ProgramBuilder) CFGRescale(condOffset, outOffset uint64,
 		OpCode:       uint32(OP_CFG_RESCALE),
 		InAOffset:    condOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(numElements),
+		DimM:         intconv.To[int32](numElements),
 		ScalarParam1: rescaleFactor,
 	})
 	return b
@@ -1100,9 +1101,9 @@ func (b *ProgramBuilder) ConcatDualEmb(aOffset, bOffset, outOffset uint64,
 		InAOffset: aOffset,
 		InBOffset: bOffset,
 		OutOffset: outOffset,
-		DimM:      int32(contextLen),
-		DimN:      int32(dim1),
-		DimK:      int32(dim2),
+		DimM:      intconv.To[int32](contextLen),
+		DimN:      intconv.To[int32](dim1),
+		DimK:      intconv.To[int32](dim2),
 	})
 	return b
 }
@@ -1121,8 +1122,8 @@ func Conv2DPack(kH, kW, sH, sW, pH, pW int) (uint32, bool) {
 			return 0, false
 		}
 	}
-	return uint32(kH) | uint32(kW)<<4 | uint32(sH)<<8 |
-		uint32(sW)<<12 | uint32(pH)<<16 | uint32(pW)<<20, true
+	return intconv.To[uint32](kH) | intconv.To[uint32](kW)<<4 | intconv.To[uint32](sH)<<8 |
+		intconv.To[uint32](sW)<<12 | intconv.To[uint32](pH)<<16 | intconv.To[uint32](pW)<<20, true
 }
 
 func Conv2DUnpack(f uint32) (kH, kW, sH, sW, pH, pW int32) {
@@ -1155,12 +1156,12 @@ func (b *ProgramBuilder) Conv2D(inOffset, weightOffset, biasOffset, outOffset ui
 		InBOffset:    weightOffset,
 		AuxOffset:    biasOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(inChan),
-		DimN:         int32(inH),
-		DimK:         int32(inW),
+		DimM:         intconv.To[int32](inChan),
+		DimN:         intconv.To[int32](inH),
+		DimK:         intconv.To[int32](inW),
 		ScalarParam2: float32(outChan),
 		Flags:        flags,
-		Pad:          [8]uint32{uint32(batch)},
+		Pad:          [8]uint32{intconv.To[uint32](batch)},
 	})
 	return b
 }
@@ -1182,8 +1183,8 @@ func (b *ProgramBuilder) ComputeEulerSchedule(timestepsOffset, sigmasOffset, dtC
 		AuxOffset:    dtCoeffsOffset,
 		IndexOffset:  sqrtOneMinusAlphaOffset,
 		OutOffset:    sqrtAlphaOffset,
-		DimM:         int32(numTrainTimesteps),
-		DimN:         int32(numInferenceSteps),
+		DimM:         intconv.To[int32](numTrainTimesteps),
+		DimN:         intconv.To[int32](numInferenceSteps),
 		ScalarParam1: betaStart,
 		ScalarParam2: betaEnd,
 	})
@@ -1194,7 +1195,7 @@ func (b *ProgramBuilder) ComputeEulerSchedule(timestepsOffset, sigmasOffset, dtC
 func (b *ProgramBuilder) ElementwiseAdd(inAOffset, inBOffset, outOffset uint64, numElements int) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_ELEMENTWISE_ADD), InAOffset: inAOffset, InBOffset: inBOffset,
-		OutOffset: outOffset, DimM: int32(numElements),
+		OutOffset: outOffset, DimM: intconv.To[int32](numElements),
 	})
 	return b
 }
@@ -1203,7 +1204,7 @@ func (b *ProgramBuilder) ElementwiseAdd(inAOffset, inBOffset, outOffset uint64, 
 func (b *ProgramBuilder) Clamp(inOffset, outOffset uint64, numElements int, minVal, maxVal float32) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_CLAMP), InAOffset: inOffset, OutOffset: outOffset,
-		DimM: int32(numElements), ScalarParam1: minVal, ScalarParam2: maxVal,
+		DimM: intconv.To[int32](numElements), ScalarParam1: minVal, ScalarParam2: maxVal,
 	})
 	return b
 }
@@ -1217,8 +1218,8 @@ func (b *ProgramBuilder) BiasAddNCHW(inOffset, biasOffset, outOffset uint64,
 	}
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_BIAS_ADD_NCHW), InAOffset: inOffset, InBOffset: biasOffset,
-		OutOffset: outOffset, DimM: int32(batch), DimN: int32(channels),
-		DimK: int32(spatial), Flags: flags,
+		OutOffset: outOffset, DimM: intconv.To[int32](batch), DimN: intconv.To[int32](channels),
+		DimK: intconv.To[int32](spatial), Flags: flags,
 	})
 	return b
 }
@@ -1231,8 +1232,8 @@ func (b *ProgramBuilder) Slice(inOffset, outOffset uint64, outerDim, innerDim, s
 	}
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_SLICE), InAOffset: inOffset, OutOffset: outOffset,
-		DimM: int32(outerDim), DimN: int32(innerDim), DimK: int32(sliceStart),
-		Pad: [8]uint32{uint32(sliceLen)},
+		DimM: intconv.To[int32](outerDim), DimN: intconv.To[int32](innerDim), DimK: intconv.To[int32](sliceStart),
+		Pad: [8]uint32{intconv.To[uint32](sliceLen)},
 	})
 	return b
 }
@@ -1260,7 +1261,7 @@ func (b *ProgramBuilder) TransposePermute(inOffset, outOffset uint64, shape, per
 			return b
 		}
 		seen[perm[i]] = true
-		sh4[offset+i] = int32(s)
+		sh4[offset+i] = intconv.To[int32](s)
 		p4[offset+i] = perm[i] + offset
 	}
 	var flags uint32
@@ -1269,7 +1270,7 @@ func (b *ProgramBuilder) TransposePermute(inOffset, outOffset uint64, shape, per
 	}
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_TRANSPOSE_PERMUTE), InAOffset: inOffset, OutOffset: outOffset,
-		DimM: sh4[0], DimN: sh4[1], DimK: sh4[2], Pad: [8]uint32{uint32(sh4[3])},
+		DimM: sh4[0], DimN: sh4[1], DimK: sh4[2], Pad: [8]uint32{intconv.Wrap[uint32](sh4[3])},
 		Flags: flags,
 	})
 	return b
@@ -1279,7 +1280,7 @@ func (b *ProgramBuilder) TransposePermute(inOffset, outOffset uint64, shape, per
 func (b *ProgramBuilder) Hadamard(inOffset, outOffset uint64, rows, width, block int, flags uint32, signsOffset uint32, perm uint32) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_HADAMARD), InAOffset: inOffset, OutOffset: outOffset,
-		DimM: int32(rows), DimN: int32(width), DimK: int32(block), Flags: flags,
+		DimM: intconv.To[int32](rows), DimN: intconv.To[int32](width), DimK: intconv.To[int32](block), Flags: flags,
 		Pad: [8]uint32{signsOffset, perm},
 	})
 	return b
@@ -1292,7 +1293,7 @@ func (b *ProgramBuilder) Hadamard(inOffset, outOffset uint64, rows, width, block
 func (b *ProgramBuilder) SoftmaxRows(inOffset, outOffset uint64, rows, cols int, scale float32) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_SOFTMAX_ROWS), InAOffset: inOffset, OutOffset: outOffset,
-		DimM: int32(rows), DimN: int32(cols), ScalarParam1: scale,
+		DimM: intconv.To[int32](rows), DimN: intconv.To[int32](cols), ScalarParam1: scale,
 	})
 	return b
 }
@@ -1301,8 +1302,8 @@ func (b *ProgramBuilder) SoftmaxRows(inOffset, outOffset uint64, rows, cols int,
 func (b *ProgramBuilder) SoftmaxRowsCausal(inOffset, outOffset uint64, rows, cols, rowOffset int, scale float32) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_SOFTMAX_ROWS), InAOffset: inOffset, OutOffset: outOffset,
-		DimM: int32(rows), DimN: int32(cols), ScalarParam1: scale,
-		Flags: SOFTMAX_CAUSAL_BIT, Pad: [8]uint32{uint32(rowOffset)},
+		DimM: intconv.To[int32](rows), DimN: intconv.To[int32](cols), ScalarParam1: scale,
+		Flags: SOFTMAX_CAUSAL_BIT, Pad: [8]uint32{intconv.To[uint32](rowOffset)},
 	})
 	return b
 }
@@ -1326,8 +1327,8 @@ func (b *ProgramBuilder) ConvTranspose2D(inOffset, weightOffset, biasOffset, out
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_CONV_TRANSPOSE_2_D), InAOffset: inOffset, InBOffset: weightOffset,
 		AuxOffset: biasOffset, OutOffset: outOffset,
-		DimM: int32(inChan), DimN: int32(inH), DimK: int32(inW),
-		ScalarParam2: float32(outChan), Flags: flags, Pad: [8]uint32{uint32(batch)},
+		DimM: intconv.To[int32](inChan), DimN: intconv.To[int32](inH), DimK: intconv.To[int32](inW),
+		ScalarParam2: float32(outChan), Flags: flags, Pad: [8]uint32{intconv.To[uint32](batch)},
 	})
 	return b
 }
@@ -1349,8 +1350,8 @@ func (b *ProgramBuilder) Pool2D(inOffset, outOffset uint64,
 	}
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_POOL_2_D), InAOffset: inOffset, OutOffset: outOffset,
-		DimM: int32(channels), DimN: int32(inH), DimK: int32(inW),
-		Flags: flags, Pad: [8]uint32{uint32(batch)},
+		DimM: intconv.To[int32](channels), DimN: intconv.To[int32](inH), DimK: intconv.To[int32](inW),
+		Flags: flags, Pad: [8]uint32{intconv.To[uint32](batch)},
 	})
 	return b
 }
@@ -1368,9 +1369,9 @@ func (b *ProgramBuilder) LoRAGEMM(inOffset, bOffset, outOffset uint64, batchM, i
 		InAOffset: inOffset,
 		InBOffset: bOffset,
 		OutOffset: outOffset,
-		DimM:      int32(inDim),
-		DimN:      int32(outDim),
-		DimK:      int32(batchM),
+		DimM:      intconv.To[int32](inDim),
+		DimN:      intconv.To[int32](outDim),
+		DimK:      intconv.To[int32](batchM),
 		Flags:     uint32(QUANT_FP_32) | GEMM_B_IN_LORA_POOL_BIT,
 	})
 	return b
@@ -1384,7 +1385,7 @@ func (b *ProgramBuilder) FlashAttentionBatchedDecodeSplitRingSink(qOffset, kCach
 	b.FlashAttentionBatchedDecodeSplitRing(qOffset, kCacheOffset, vCacheOffset, attnOutOffset, partialsOffset, batch, nHeads, nKVHeads, headDim, scale, softcap, windowSize, ringSlots)
 	for i := n; i < len(b.bytecode); i++ {
 		b.bytecode[i].Flags |= FLASH_SINK_BIT
-		b.bytecode[i].Pad[2] = uint32(sinkWeightOffset)
+		b.bytecode[i].Pad[2] = intconv.Wrap[uint32](sinkWeightOffset)
 		b.bytecode[i].Pad[3] = uint32(sinkWeightOffset >> 32)
 	}
 	return b

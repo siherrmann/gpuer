@@ -3,9 +3,10 @@ package math
 import (
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/platform/cpu"
 )
 
@@ -118,7 +119,7 @@ func (e *MathEngine) Dequantize(ctx backend.DriverContext, in, out backend.Devic
 				if idx >= numElements {
 					break
 				}
-				val := int8(inBytes[blockOffset+2+i])
+				val := intconv.Wrap[int8](inBytes[blockOffset+2+i])
 				outSlice[idx] = float32(val) * scale
 			}
 		}
@@ -127,7 +128,7 @@ func (e *MathEngine) Dequantize(ctx backend.DriverContext, in, out backend.Devic
 			if i >= len(inBytes) {
 				break
 			}
-			outSlice[i] = float32(int8(inBytes[i])) / 127.0
+			outSlice[i] = float32(intconv.Wrap[int8](inBytes[i])) / 127.0
 		}
 	} else if quantType == backend.QUANT_BF_16 || quantType == backend.QUANT_FP_16 {
 		for i := 0; i < numElements && 2*i+2 <= len(inBytes); i++ {
@@ -139,11 +140,7 @@ func (e *MathEngine) Dequantize(ctx backend.DriverContext, in, out backend.Devic
 			}
 		}
 	} else {
-		for i := 0; i < numElements; i++ {
-			if i*4+4 <= len(inBytes) {
-				outSlice[i] = *(*float32)(unsafe.Pointer(&inBytes[i*4]))
-			}
-		}
+		copy(outSlice[:numElements], membytes.As[float32](inBytes))
 	}
 	return nil
 }
@@ -185,7 +182,7 @@ func dequantizeBytesToFloats(inBytes []byte, numElements int, quantType backend.
 				if idx >= numElements {
 					break
 				}
-				val := int8(inBytes[blockOffset+2+i])
+				val := intconv.Wrap[int8](inBytes[blockOffset+2+i])
 				out[idx] = float32(val) * scale
 			}
 		}
@@ -196,11 +193,7 @@ func dequantizeBytesToFloats(inBytes []byte, numElements int, quantType backend.
 	case backend.QUANT_PQ_2_0:
 		dequantPQ2_0(inBytes, out, numElements)
 	default:
-		for i := 0; i < numElements; i++ {
-			if i*4+4 <= len(inBytes) {
-				out[i] = *(*float32)(unsafe.Pointer(&inBytes[i*4]))
-			}
-		}
+		copy(out[:numElements], membytes.As[float32](inBytes))
 	}
 	return out
 }
@@ -488,10 +481,10 @@ func dequantizeQ6_K(in []byte, out []float32, numElements int) {
 				q3 := int((ql[qlOff+l]>>4)|(((qh[qhOff+l]>>4)&3)<<4)) - 32
 				q4 := int((ql[qlOff+l+32]>>4)|(((qh[qhOff+l]>>6)&3)<<4)) - 32
 
-				f1 := d * float32(int8(scales[is+0])) * float32(q1)
-				f2 := d * float32(int8(scales[is+2])) * float32(q2)
-				f3 := d * float32(int8(scales[is+4])) * float32(q3)
-				f4 := d * float32(int8(scales[is+6])) * float32(q4)
+				f1 := d * float32(intconv.Wrap[int8](scales[is+0])) * float32(q1)
+				f2 := d * float32(intconv.Wrap[int8](scales[is+2])) * float32(q2)
+				f3 := d * float32(intconv.Wrap[int8](scales[is+4])) * float32(q3)
+				f4 := d * float32(intconv.Wrap[int8](scales[is+6])) * float32(q4)
 
 				p1 := outBase + n + l
 				p2 := outBase + n + l + 32
@@ -949,7 +942,7 @@ func (e *MathEngine) ComputeEulerSchedule(ctx backend.DriverContext, outTimestep
 
 	var tSlice []int32
 	if outTimesteps != nil {
-		tSlice = unsafe.Slice((*int32)(unsafe.Pointer(&outTimesteps.(*cpu.DevicePtr).Bytes()[0])), numInferenceSteps)
+		tSlice = membytes.As[int32](outTimesteps.(*cpu.DevicePtr).Bytes())[:numInferenceSteps]
 	}
 	var sSlice []float32
 	if outSigmas != nil {
@@ -1086,7 +1079,7 @@ func toFloat32Slice(ptr backend.DevicePtr) []float32 {
 	if !ok || dPtr.Size() == 0 {
 		return nil
 	}
-	return unsafe.Slice((*float32)(unsafe.Pointer(&dPtr.Bytes()[0])), dPtr.Size()/4)
+	return membytes.As[float32](dPtr.Bytes())
 }
 
 func toInt32Slice(ptr backend.DevicePtr) []int32 {
@@ -1097,7 +1090,7 @@ func toInt32Slice(ptr backend.DevicePtr) []int32 {
 	if !ok || dPtr.Size() == 0 {
 		return nil
 	}
-	return unsafe.Slice((*int32)(unsafe.Pointer(&dPtr.Bytes()[0])), dPtr.Size()/4)
+	return membytes.As[int32](dPtr.Bytes())
 }
 
 func (e *MathEngine) TransposePLE(ctx backend.DriverContext, in, out backend.DevicePtr, seqLen, numLayers, pleDim int) error {

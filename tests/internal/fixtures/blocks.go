@@ -8,13 +8,14 @@ package fixtures
 
 import (
 	"testing"
-	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/tests/harness"
 )
 
@@ -67,7 +68,7 @@ func NewAttnWeightPool(b testing.TB, bh *harness.Raw) *AttnWeightPool {
 		return f
 	}
 	putF := func(off int64, f []float32) {
-		copy(pool[off:off+int64(len(f)*4)], unsafe.Slice((*byte)(unsafe.Pointer(&f[0])), len(f)*4))
+		copy(pool[off:off+int64(len(f)*4)], membytes.Of(f))
 	}
 	putF(offNorm, onesish(ATTN_HIDDEN_DIM))
 	putF(offQNorm, onesish(ATTN_HEAD_DIM))
@@ -117,7 +118,7 @@ func NewMLPWeightPool(b testing.TB, bh *harness.Raw) *MLPWeightPool {
 	for i := range gammaF {
 		gammaF[i] = 1.0 + 0.01*float32(i%7-3)
 	}
-	copy(pool[offGamma:offGamma+gammaBytes], unsafe.Slice((*byte)(unsafe.Pointer(&gammaF[0])), gammaBytes))
+	copy(pool[offGamma:offGamma+gammaBytes], membytes.Of(gammaF)[:gammaBytes])
 
 	buf, err := bh.D.Alloc(total)
 	require.NoError(b, err)
@@ -167,7 +168,7 @@ func SetupMLPBlockICB(b testing.TB) *MLPBlockICB {
 	for i := range seed {
 		seed[i] = 0.01 * float32(i%13-6)
 	}
-	require.NoError(b, bh.D.MemcpyH2D(actBuf, unsafe.Slice((*byte)(unsafe.Pointer(&seed[0])), int(totalActFloats)*4)))
+	require.NoError(b, bh.D.MemcpyH2D(actBuf, membytes.Of(seed)[:int(totalActFloats)*4]))
 
 	var constPool []byte
 	addConst := func(vals ...any) int64 {
@@ -178,9 +179,9 @@ func SetupMLPBlockICB(b testing.TB) *MLPBlockICB {
 		for _, v := range vals {
 			switch x := v.(type) {
 			case uint32:
-				constPool = append(constPool, unsafe.Slice((*byte)(unsafe.Pointer(&x)), 4)...)
+				constPool = append(constPool, membytes.OfValue(&x)...)
 			case float32:
-				constPool = append(constPool, unsafe.Slice((*byte)(unsafe.Pointer(&x)), 4)...)
+				constPool = append(constPool, membytes.OfValue(&x)...)
 			}
 		}
 		return off
@@ -322,11 +323,11 @@ func SetupMLPBlock(b testing.TB) *MLPBlockRunner {
 	twb := totalAct + 64
 
 	kb := gprogram.NewProgramBuilder()
-	kb.RMSNormBatched(offHiddenIn, uint64(wp.OffGamma), offFFNIn, MLP_HIDDEN_DIM, 1e-6, 0, 1).
-		QuantizedGEMV(offFFNIn, uint64(wp.OffGate), offFFNGate, MLP_HIDDEN_DIM, MLP_INTER_DIM, gprogram.QUANT_Q_4_K).
-		QuantizedGEMV(offFFNIn, uint64(wp.OffUp), offFFNUp, MLP_HIDDEN_DIM, MLP_INTER_DIM, gprogram.QUANT_Q_4_K).
+	kb.RMSNormBatched(offHiddenIn, intconv.To[uint64](wp.OffGamma), offFFNIn, MLP_HIDDEN_DIM, 1e-6, 0, 1).
+		QuantizedGEMV(offFFNIn, intconv.To[uint64](wp.OffGate), offFFNGate, MLP_HIDDEN_DIM, MLP_INTER_DIM, gprogram.QUANT_Q_4_K).
+		QuantizedGEMV(offFFNIn, intconv.To[uint64](wp.OffUp), offFFNUp, MLP_HIDDEN_DIM, MLP_INTER_DIM, gprogram.QUANT_Q_4_K).
 		SwiGLU(offFFNGate, offFFNUp, offFFNActOut, MLP_INTER_DIM).
-		QuantizedGEMV(offFFNActOut, uint64(wp.OffDown), offFFNDownOut, MLP_INTER_DIM, MLP_HIDDEN_DIM, gprogram.QUANT_Q_4_K).
+		QuantizedGEMV(offFFNActOut, intconv.To[uint64](wp.OffDown), offFFNDownOut, MLP_INTER_DIM, MLP_HIDDEN_DIM, gprogram.QUANT_Q_4_K).
 		ResidualAdd(offHiddenIn, offFFNDownOut, offHiddenIn, MLP_HIDDEN_DIM, 1.0)
 	prog, err := kb.Build()
 	require.NoError(b, err)
@@ -337,7 +338,7 @@ func SetupMLPBlock(b testing.TB) *MLPBlockRunner {
 		seed[i] = 0.01 * float32(i%13-6)
 	}
 	require.NoError(b, bh.D.MemcpyH2D(bh.RT.ActivationPool().Offset(0, int64(totalAct)*4),
-		unsafe.Slice((*byte)(unsafe.Pointer(&seed[0])), totalAct*4)))
+		membytes.Of(seed)[:totalAct*4]))
 
 	st := gprogram.VMRuntimeState{TokenPos: 0, MaxSeqLen: 8, ActiveBatchSize: 1}
 	st.Pad[0] = uint32(totalAct)

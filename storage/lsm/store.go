@@ -344,7 +344,7 @@ func (b *Builder) Seal(r Run) (Run, error) {
 			return Run{}, err
 		}
 		n, err := f.Size()
-		f.Close()
+		_ = f.Close()
 		if err != nil {
 			return Run{}, err
 		}

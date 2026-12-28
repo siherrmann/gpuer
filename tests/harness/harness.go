@@ -11,12 +11,12 @@ import (
 	"math/rand"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/tests/torchref"
 )
 
@@ -83,7 +83,7 @@ func (h *Harness) Close() {
 func (h *Harness) AllocAndUploadFloats(t testing.TB, data []float32) backend.DevicePtr {
 	ptr, err := h.Driver.Alloc(int64(len(data) * 4))
 	require.NoError(t, err)
-	byteSlice := unsafe.Slice((*byte)(unsafe.Pointer(&data[0])), len(data)*4)
+	byteSlice := membytes.Of(data)
 	err = h.Driver.MemcpyH2D(ptr, byteSlice)
 	require.NoError(t, err)
 	return ptr
@@ -108,7 +108,7 @@ func (h *Harness) AllocDevice(t testing.TB, sizeBytes int64) backend.DevicePtr {
 // DownloadFloats reads count float32 values back from ptr.
 func (h *Harness) DownloadFloats(t testing.TB, ptr backend.DevicePtr, count int) []float32 {
 	out := make([]float32, count)
-	byteSlice := unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), count*4)
+	byteSlice := membytes.Of(out)[:count*4]
 	err := h.Driver.MemcpyD2H(byteSlice, ptr)
 	require.NoError(t, err)
 	return out
@@ -131,7 +131,7 @@ func (h *Harness) Synchronize(t testing.TB) {
 // GenerateRandomFloats returns count deterministic uniform values in
 // [minVal, maxVal) for the given seed.
 func GenerateRandomFloats(seed int64, count int, minVal, maxVal float32) []float32 {
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	res := make([]float32, count)
 	span := maxVal - minVal
 	for i := range res {
@@ -219,7 +219,7 @@ func AssertCosineSimilarity(t *testing.T, actual, expected []float32, minCosSim 
 func (h *Harness) DownloadInts(t testing.TB, ptr backend.DevicePtr, count int) []int32 {
 	t.Helper()
 	out := make([]int32, count)
-	err := h.Driver.MemcpyD2H(unsafe.Slice((*byte)(unsafe.Pointer(&out[0])), count*4), ptr)
+	err := h.Driver.MemcpyD2H(membytes.Of(out)[:count*4], ptr)
 	require.NoError(t, err)
 	return out
 }

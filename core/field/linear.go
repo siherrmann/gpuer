@@ -2,6 +2,7 @@ package field
 
 import (
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // actReLU is the ReLU code of activation_fwd_kernel and activation_bwd_kernel.
@@ -56,7 +57,7 @@ func (l *linear) output() backend.DevicePtr {
 
 // cast converts n floats of src to bf16 in dst.
 func (r runner) cast(src, dst backend.DevicePtr, n int) error {
-	return r.run1(backend.KERNEL_CAST_F32_BF16, (n+3)/4, []backend.DevicePtr{src, dst}, uint64(n))
+	return r.run1(backend.KERNEL_CAST_F32_BF16, (n+3)/4, []backend.DevicePtr{src, dst}, intconv.To[uint64](n))
 }
 
 // forward computes output() from x [n, in] and keeps the bf16 input and the pre-activation for backward.
@@ -70,13 +71,13 @@ func (l *linear) forward(r runner, x backend.DevicePtr, n int) error {
 	if err := r.gemm(backend.KERNEL_GEMM_BF16_NT, l.xb, l.wb, l.pre, n, l.out, l.in, l.in, l.in, l.out, false, 1, l.in); err != nil {
 		return err
 	}
-	if err := r.run1(backend.KERNEL_BIAS_ADD_ROWS, n*l.out, []backend.DevicePtr{l.pre, l.b}, int32(n), int32(l.out)); err != nil {
+	if err := r.run1(backend.KERNEL_BIAS_ADD_ROWS, n*l.out, []backend.DevicePtr{l.pre, l.b}, intconv.To[int32](n), intconv.To[int32](l.out)); err != nil {
 		return err
 	}
 	if !l.act {
 		return nil
 	}
-	return r.run1(backend.KERNEL_ACTIVATION_FWD, n*l.out, []backend.DevicePtr{l.pre, l.y}, int32(n*l.out), int32(actReLU))
+	return r.run1(backend.KERNEL_ACTIVATION_FWD, n*l.out, []backend.DevicePtr{l.pre, l.y}, intconv.To[int32](n*l.out), int32(actReLU))
 }
 
 // backward turns the output gradient dy [n, out] into the weight and bias gradients and writes the input gradient of
@@ -84,7 +85,7 @@ func (l *linear) forward(r runner, x backend.DevicePtr, n int) error {
 func (l *linear) backward(r runner, dy, dx backend.DevicePtr, dxCols, ldx int, accumulate bool, n int) error {
 	g := dy
 	if l.act {
-		if err := r.run1(backend.KERNEL_ACTIVATION_BWD, n*l.out, []backend.DevicePtr{l.pre, dy, l.dpre}, int32(n*l.out), int32(actReLU)); err != nil {
+		if err := r.run1(backend.KERNEL_ACTIVATION_BWD, n*l.out, []backend.DevicePtr{l.pre, dy, l.dpre}, intconv.To[int32](n*l.out), int32(actReLU)); err != nil {
 			return err
 		}
 		g = l.dpre
@@ -97,13 +98,13 @@ func (l *linear) backward(r runner, dy, dx backend.DevicePtr, dxCols, ldx int, a
 		return err
 	}
 	if err := r.run1(backend.KERNEL_GEMM_SPLITK_REDUCE, wn, []backend.DevicePtr{l.ws, l.gw},
-		int32(l.out), int32(l.in), int32(l.in), uint64(wn), uint64(wn), int32(l.in), uint64(wn), int32(0), int32(ks), int32(1)); err != nil {
+		intconv.To[int32](l.out), intconv.To[int32](l.in), intconv.To[int32](l.in), intconv.To[uint64](wn), intconv.To[uint64](wn), intconv.To[int32](l.in), intconv.To[uint64](wn), int32(0), intconv.To[int32](ks), int32(1)); err != nil {
 		return err
 	}
 	if err := r.fill(l.gb, l.out, 0); err != nil {
 		return err
 	}
-	if err := r.run(backend.KERNEL_COLSUM_ACC, [3]uint32{uint32((l.out + 255) / 256), 1, 1}, 256, []backend.DevicePtr{g, l.gb}, int32(n), int32(l.out)); err != nil {
+	if err := r.run(backend.KERNEL_COLSUM_ACC, [3]uint32{intconv.To[uint32]((l.out + 255) / 256), 1, 1}, 256, []backend.DevicePtr{g, l.gb}, intconv.To[int32](n), intconv.To[int32](l.out)); err != nil {
 		return err
 	}
 	return r.gemm(backend.KERNEL_GEMM_BF16_NN, l.db16, l.wb, dx, n, dxCols, l.out, l.out, l.in, ldx, accumulate, 1, l.out)
@@ -127,5 +128,5 @@ const (
 // adam applies one AdamW step to n parameters w with gradient g and moments m, v.
 func (r runner) adam(w, g, m, v backend.DevicePtr, n int, lr, bc1, bc2 float32) error {
 	return r.run1(backend.KERNEL_ADAMW_STEP, n, []backend.DevicePtr{w, g, m, v},
-		int32(n), lr, float32(adamBeta1), float32(adamBeta2), float32(adamEps), float32(0), bc1, bc2)
+		intconv.To[int32](n), lr, float32(adamBeta1), float32(adamBeta2), float32(adamEps), float32(0), bc1, bc2)
 }

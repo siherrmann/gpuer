@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // PageSize is the alignment of every record. It matches the page size of the
@@ -112,7 +114,7 @@ type Log struct {
 // ResetLive from a recovered index.
 func Open(dir string, opts Options) (*Log, error) {
 	opts.fill()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	l := &Log{dir: dir, opts: opts, segs: map[uint32]*segment{}}
@@ -130,7 +132,7 @@ func Open(dir string, opts Options) (*Log, error) {
 	for _, n := range nums {
 		s, err := l.openSegment(n, false)
 		if err != nil {
-			l.Close()
+			_ = l.Close()
 			return nil, err
 		}
 		s.sealed = true
@@ -159,13 +161,13 @@ func (l *Log) openSegment(n uint32, create bool) (*segment, error) {
 	if create {
 		flag |= os.O_CREATE | os.O_EXCL
 	}
-	f, err := os.OpenFile(path, flag, 0o644)
+	f, err := os.OpenFile(path, flag, 0o600) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, err
 	}
 	st, err := f.Stat()
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	s := &segment{num: n, f: f, size: st.Size()}
@@ -188,7 +190,7 @@ func (l *Log) Append(kind uint8, payload []byte) (Loc, error) {
 	span := recordSpan(int64(len(payload)), l.opts.Align)
 	buf := make([]byte, span)
 	binary.LittleEndian.PutUint32(buf[0:], recMagic)
-	binary.LittleEndian.PutUint32(buf[4:], uint32(len(payload)))
+	binary.LittleEndian.PutUint32(buf[4:], intconv.To[uint32](len(payload)))
 	binary.LittleEndian.PutUint32(buf[8:], crc32.Checksum(payload, crcTable))
 	buf[12] = kind
 	copy(buf[headerSize:], payload)
@@ -225,7 +227,7 @@ func (l *Log) Append(kind uint8, payload []byte) (Loc, error) {
 	s.size += span
 	s.live.Add(span)
 	l.appended.Add(int64(len(payload)))
-	return Loc{Seg: s.num, Off: uint64(off), Len: uint32(len(payload))}, nil
+	return Loc{Seg: s.num, Off: intconv.To[uint64](off), Len: intconv.To[uint32](len(payload))}, nil
 }
 
 func (l *Log) segment(n uint32) (*segment, error) {
@@ -268,7 +270,7 @@ func (l *Log) ReadRange(loc Loc, off, n int) ([]byte, error) {
 	if n == 0 {
 		return out, nil
 	}
-	abs := int64(loc.Off) + headerSize + int64(off)
+	abs := intconv.To[int64](loc.Off) + headerSize + int64(off)
 	done := false
 	if s.rd != nil {
 		// Unbuffered handles need aligned offsets and lengths.
@@ -298,16 +300,16 @@ func (l *Log) readRaw(loc Loc, buf []byte) error {
 	}
 	need := headerSize + int(loc.Len)
 	done := false
-	if s.rd != nil && int64(loc.Off)%PageSize == 0 && len(buf)%PageSize == 0 {
+	if s.rd != nil && intconv.To[int64](loc.Off)%PageSize == 0 && len(buf)%PageSize == 0 {
 		ab := alignedBuf(len(buf))
-		m, err := s.rd.ReadAt(ab, int64(loc.Off))
+		m, err := s.rd.ReadAt(ab, intconv.To[int64](loc.Off))
 		if (err == nil || errors.Is(err, io.EOF)) && m >= need {
 			copy(buf, ab[:m])
 			done = true
 		}
 	}
 	if !done {
-		m, err := s.f.ReadAt(buf, int64(loc.Off))
+		m, err := s.f.ReadAt(buf, intconv.To[int64](loc.Off))
 		if err != nil && !(errors.Is(err, io.EOF) && m >= need) {
 			return err
 		}
@@ -405,7 +407,7 @@ func (l *Log) scanSegmentFrom(s *segment, start int64, fn func(Record) bool) boo
 		if _, err := s.f.ReadAt(buf, off); err != nil {
 			return true
 		}
-		loc := Loc{Seg: s.num, Off: uint64(off), Len: plen}
+		loc := Loc{Seg: s.num, Off: intconv.To[uint64](off), Len: plen}
 		payload, kind, err := decode(buf, loc)
 		if err != nil {
 			return true
@@ -490,11 +492,11 @@ func (l *Log) dropSegment(n uint32) error {
 	if s == nil {
 		return nil
 	}
-	s.f.Close()
+	err := s.f.Close()
 	if s.rd != nil {
-		s.rd.Close()
+		err = errors.Join(err, s.rd.Close())
 	}
-	return os.Remove(filepath.Join(l.dir, segName(n)))
+	return errors.Join(err, os.Remove(filepath.Join(l.dir, segName(n))))
 }
 
 // Compact compacts every sealed segment whose live fraction is below threshold
@@ -574,7 +576,9 @@ func (l *Log) Close() error {
 			first = err
 		}
 		if s.rd != nil {
-			s.rd.Close()
+			if err := s.rd.Close(); err != nil && first == nil {
+				first = err
+			}
 		}
 	}
 	return first
@@ -599,7 +603,7 @@ func (l *Log) ScanFrom(from Loc, fn func(Record) bool) error {
 		}
 		var start int64
 		if n == from.Seg {
-			start = int64(from.Off)
+			start = intconv.To[int64](from.Off)
 		}
 		if !l.scanSegmentFrom(s, start, fn) {
 			return nil
@@ -610,5 +614,5 @@ func (l *Log) ScanFrom(from Loc, fn func(Record) bool) error {
 
 // After returns the position right behind the record at loc (the start position for ScanFrom to continue after it).
 func (l *Log) After(loc Loc) Loc {
-	return Loc{Seg: loc.Seg, Off: loc.Off + uint64(loc.Span(l.opts.Align))}
+	return Loc{Seg: loc.Seg, Off: loc.Off + intconv.To[uint64](loc.Span(l.opts.Align))}
 }

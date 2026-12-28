@@ -830,11 +830,11 @@ const (
 	KERNEL_SWIGLU KernelName = "swiglu_kernel"
 	// KERNEL_TOKEN_SELECT marks the K visible tokens of each row whose index keys score highest, score = sum_h
 	// relu(<q_h, key>) * w_h, as a bit mask over the KV slots.
-	KERNEL_TOKEN_SELECT KernelName = "token_select_kernel"
+	KERNEL_TOKEN_SELECT KernelName = "token_select_kernel" // #nosec G101 -- the name of a kernel
 	// KERNEL_TOKEN_SELECT_Q4_1 Q4_1 twin of token_select_kernel: index keys read from quantized blocks.
 	KERNEL_TOKEN_SELECT_Q4_1 KernelName = "token_select_q4_1_kernel"
 	// KERNEL_TOKEN_SELECT_Q8_0 Q8_0 twin of token_select_kernel: index keys read from quantized blocks.
-	KERNEL_TOKEN_SELECT_Q8_0 KernelName = "token_select_q8_0_kernel"
+	KERNEL_TOKEN_SELECT_Q8_0 KernelName = "token_select_q8_0_kernel" // #nosec G101 -- the name of a kernel
 	// KERNEL_TOPK_BATCH single-pass top-K per row by K rounds of block argmax, masking each winner in place.
 	KERNEL_TOPK_BATCH KernelName = "topk_batch_kernel"
 	// KERNEL_TOPK_STAGE1 two-stage top-K, stage 1: each (group, row) block extracts the top K of its vocab chunk by

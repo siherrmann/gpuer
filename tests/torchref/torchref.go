@@ -83,7 +83,7 @@ func start() (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(work, 0o777); err != nil {
+	if err := os.Chmod(work, 0o777); err != nil { // #nosec G302 -- the container runs as another user and must reach the folder
 		return nil, err
 	}
 	if err := copySupport(pkgDir, work); err != nil {
@@ -140,11 +140,11 @@ func (e *Env) RunWithBlobs(t *testing.T, script string, params map[string]any,
 
 	name := fmt.Sprintf("run-%d", e.runs.Add(1))
 	dir := filepath.Join(e.work, name)
-	if err := os.Mkdir(dir, 0o777); err != nil {
+	if err := os.Mkdir(dir, 0o777); err != nil { // #nosec G301 -- the container runs as another user and must reach the folder
 		t.Fatalf("torchref: run folder: %v", err)
 	}
 	// The container user writes the outputs here; Mkdir's mode is cut by the umask.
-	if err := os.Chmod(dir, 0o777); err != nil {
+	if err := os.Chmod(dir, 0o777); err != nil { // #nosec G302 -- the container runs as another user and must reach the folder
 		t.Fatalf("torchref: run folder: %v", err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
@@ -152,7 +152,7 @@ func (e *Env) RunWithBlobs(t *testing.T, script string, params map[string]any,
 	manifest := map[string]any{}
 	blobNames := []string{}
 	for name, b := range blobs {
-		if err := os.WriteFile(filepath.Join(dir, name+".u8"), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name+".u8"), b, 0o644); err != nil { // #nosec G306 -- the container runs as another user and must reach the folder
 			t.Fatalf("torchref: write blob %s: %v", name, err)
 		}
 		blobNames = append(blobNames, name)
@@ -174,13 +174,13 @@ func (e *Env) RunWithBlobs(t *testing.T, script string, params map[string]any,
 	if err != nil {
 		t.Fatalf("torchref: manifest: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "in.json"), blob, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "in.json"), blob, 0o644); err != nil { // #nosec G306 -- the container runs as another user and must reach the folder
 		t.Fatalf("torchref: write manifest: %v", err)
 	}
 
 	// The helper modules stay in /work itself; protocol.py finds the run folder next to the script.
 	full := "import sys; sys.path.insert(0, " + strconv.Quote("/work") + ")\n" + script
-	if err := os.WriteFile(filepath.Join(dir, "script.py"), []byte(full), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "script.py"), []byte(full), 0o644); err != nil { // #nosec G306 -- the container runs as another user and must reach the folder
 		t.Fatalf("torchref: write script: %v", err)
 	}
 
@@ -196,7 +196,7 @@ func (e *Env) RunWithBlobs(t *testing.T, script string, params map[string]any,
 		t.Fatalf("torchref: script failed (exit %d):\n%s", code, out)
 	}
 
-	mblob, err := os.ReadFile(filepath.Join(dir, "out.json"))
+	mblob, err := os.ReadFile(filepath.Join(dir, "out.json")) // #nosec G304 -- a file of the test setup
 	if err != nil {
 		t.Fatalf("torchref: script produced no output manifest (stdout:\n%s)", out)
 	}
@@ -222,11 +222,11 @@ func writeF32(path string, v []float32) error {
 	for i, f := range v {
 		binary.LittleEndian.PutUint32(buf[4*i:], math.Float32bits(f))
 	}
-	return os.WriteFile(path, buf, 0o644)
+	return os.WriteFile(path, buf, 0o644) // #nosec G306 -- the container runs as another user and must reach the folder
 }
 
 func readF32(path string) ([]float32, error) {
-	buf, err := os.ReadFile(path)
+	buf, err := os.ReadFile(path) // #nosec G304 -- a file of the test setup
 	if err != nil {
 		return nil, err
 	}

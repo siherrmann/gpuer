@@ -1,6 +1,10 @@
 package chunkstore
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // Plane selects the K or the V half of a layer's KV.
 type Plane uint8
@@ -132,9 +136,9 @@ func (g *Geometry) VecBytes(l int) int {
 
 func (g *Geometry) elemBytes(elemOff uint64) int64 {
 	if g.Quant == QuantFP32 {
-		return int64(elemOff) * 4
+		return intconv.To[int64](elemOff) * 4
 	}
-	return int64(elemOff/32) * int64(QuantBlockBytes(g.Quant))
+	return intconv.To[int64](elemOff/32) * int64(QuantBlockBytes(g.Quant))
 }
 
 // BytesPerToken is the stored size of one position over every KV layer, K and V,
@@ -175,7 +179,7 @@ func (g *Geometry) Runs(layer int, plane Plane, head, pos0, pos1 int) []Run {
 				n = lg.Stride - slot
 			}
 		}
-		elem := base + uint64(head*lg.Stride+slot)*uint64(lg.HeadDim)
+		elem := base + intconv.To[uint64](head*lg.Stride+slot)*intconv.To[uint64](lg.HeadDim)
 		out = append(out, Run{Off: g.elemBytes(elem), Pos: p, N: n})
 		p += n
 	}

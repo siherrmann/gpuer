@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // QSA_SCORE_MAX_GROUPS caps the threadgroups of a QSA score dispatch: one simdgroup scores one (row, group) pair and
@@ -30,7 +31,7 @@ func compileQSAGroupKey(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 	if bufs.State == nil {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_QSA_GROUP_KEY at index %d needs bufs.State", i)
 	}
-	rows, groupSize, headDim := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK)
+	rows, groupSize, headDim := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK)
 	pairsH, pairsW, axisRows := op.Pad[2], op.Pad[3], op.Pad[4]
 	if axisRows > 0 && bufs.MRoPEBlockPositions == nil {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_QSA_GROUP_KEY at index %d rotates by three-axis positions and needs bufs.MRoPEBlockPositions", i)
@@ -58,7 +59,7 @@ func compileQSAScore(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 	if bufs.State == nil {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_QSA_SCORE at index %d needs bufs.State", i)
 	}
-	rows, heads, headDim := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK)
+	rows, heads, headDim := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK)
 	groupSize, stride := op.Pad[1], op.Pad[2]
 	tg := [3]uint32{256, 1, 1}
 	items := rows * stride
@@ -67,8 +68,8 @@ func compileQSAScore(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *
 		kernel: backend.QSAScoreKernel(bufs.KVQuantFmt),
 		grid:   grid, tg: tg,
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(rows*heads*headDim)), kvPlane(bufs, op.AuxOffset),
-			actF(bufs, op.OutOffset, int32(rows*stride)), bufs.State,
+			actF(bufs, op.InAOffset, intconv.Wrap[int32](rows*heads*headDim)), kvPlane(bufs, op.AuxOffset),
+			actF(bufs, op.OutOffset, intconv.Wrap[int32](rows*stride)), bufs.State,
 		},
 		constOffsets: []int64{
 			pool.add(rows), pool.add(heads), pool.add(headDim), pool.add(groupSize), pool.add(stride), pool.add(op.ScalarParam1),
@@ -85,13 +86,13 @@ func compileQSASelect(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool 
 	if bufs.State == nil {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_QSA_SELECT at index %d needs bufs.State", i)
 	}
-	rows := uint32(op.DimM)
+	rows := intconv.Wrap[uint32](op.DimM)
 	groupSize, stride, budget := op.Pad[1], op.Pad[2], op.Pad[3]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_QSA_SELECT,
 		grid:   [3]uint32{rows, 1, 1}, tg: [3]uint32{QSA_SELECT_THREADS, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(rows*stride)), actF(bufs, op.OutOffset, int32(2*rows)), bufs.State,
+			actF(bufs, op.InAOffset, intconv.Wrap[int32](rows*stride)), actF(bufs, op.OutOffset, intconv.Wrap[int32](2*rows)), bufs.State,
 		},
 		constOffsets:    []int64{pool.add(rows), pool.add(groupSize), pool.add(stride), pool.add(budget)},
 		trailingBufArgs: []backend.DevicePtr{bufs.SeqPos},
@@ -123,8 +124,8 @@ func compileFlashQSA(op program.VMMicroOp, i int, bufs PlannedBuffers, pool *con
 		kernel: backend.FlashDecodePartialQSAKernel(bufs.KVQuantFmt), grid: grid, tg: tg,
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, bQElems), kBuf, vBuf, actF(bufs, op.IndexOffset, bScratch), bufs.State,
-			actF(bufs, program.Join64(op.Pad[4], op.Pad[5]), int32(batchN*stride)),
-			actF(bufs, program.Join64(op.Pad[6], op.Pad[7]), int32(2*batchN)),
+			actF(bufs, program.Join64(op.Pad[4], op.Pad[5]), intconv.Wrap[int32](batchN*stride)),
+			actF(bufs, program.Join64(op.Pad[6], op.Pad[7]), intconv.Wrap[int32](2*batchN)),
 		},
 		constOffsets: []int64{
 			pool.add(batchN), pool.add(nHeads), pool.add(nKVHeads), pool.add(headDim),

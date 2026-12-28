@@ -5,6 +5,7 @@ import (
 	"math/bits"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -510,7 +511,7 @@ func flashDecodeBatchedPartialImpl(a *kargs, name, quant string, kind fdKind) er
 	treeRows := seqPos != nil && attnState(a, 4, 14) != 0
 	rowEnd := func(bt int) int {
 		if treeRows {
-			return treeRowEnd(int(seqPos[4*B+bt]), uint32(seqPos[2*B+bt]), uint32(seqPos[3*B+bt]))
+			return treeRowEnd(int(seqPos[4*B+bt]), intconv.Wrap[uint32](seqPos[2*B+bt]), intconv.Wrap[uint32](seqPos[3*B+bt]))
 		}
 		return rowSeqLen(bt)
 	}
@@ -580,7 +581,7 @@ func flashDecodeBatchedPartialImpl(a *kargs, name, quant string, kind fdKind) er
 			s1 := min(s0+chunk, sEnd)
 			w.tree = treeRows
 			if treeRows {
-				w.mLo, w.mHi, w.tBase = uint32(seqPos[2*B+bt]), uint32(seqPos[3*B+bt]), int(seqPos[4*B+bt])
+				w.mLo, w.mHi, w.tBase = intconv.Wrap[uint32](seqPos[2*B+bt]), intconv.Wrap[uint32](seqPos[3*B+bt]), int(seqPos[4*B+bt])
 			}
 			w.accumulate(n, b*perSeqKV+g*stride*hd, s0, s1)
 			for i := 0; i < n; i++ {

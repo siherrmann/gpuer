@@ -15,7 +15,7 @@ var (
 	qpfProc = k32.NewProc("QueryPerformanceFrequency")
 	qpcFreq = func() int64 {
 		var f int64
-		qpfProc.Call(uintptr(unsafe.Pointer(&f)))
+		_, _, _ = qpfProc.Call(uintptr(unsafe.Pointer(&f))) // #nosec G103 -- the system call takes the address of the value
 		return f
 	}()
 )
@@ -23,7 +23,7 @@ var (
 // Now returns a high resolution timestamp for Since.
 func now() int64 {
 	var c int64
-	qpcProc.Call(uintptr(unsafe.Pointer(&c)))
+	_, _, _ = qpcProc.Call(uintptr(unsafe.Pointer(&c))) // #nosec G103 -- the system call takes the address of the value
 	return c
 }
 

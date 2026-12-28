@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileTensorOps.go: CompileProgram's generic tensor-shape opcodes --
@@ -17,17 +18,17 @@ import (
 func compileSlice(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
 	outerDim, innerDim, sliceStart := op.DimM, op.DimN, op.DimK
-	sliceLen := int32(op.Pad[0])
+	sliceLen := intconv.Wrap[int32](op.Pad[0])
 	return []plannedCmd{{
 		kernel: backend.KERNEL_SLICE,
-		grid:   [3]uint32{uint32((int(outerDim*sliceLen) + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.To[uint32]((int(outerDim*sliceLen) + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, outerDim*innerDim),
 			actF(bufs, op.OutOffset, outerDim*sliceLen),
 		},
 		constOffsets: []int64{
-			pool.add(uint32(outerDim)), pool.add(uint32(innerDim)),
-			pool.add(uint32(sliceStart)), pool.add(uint32(sliceLen)),
+			pool.add(intconv.Wrap[uint32](outerDim)), pool.add(intconv.Wrap[uint32](innerDim)),
+			pool.add(intconv.Wrap[uint32](sliceStart)), pool.add(intconv.Wrap[uint32](sliceLen)),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -37,7 +38,7 @@ func compileSlice(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *con
 // and reports how many micro-ops it consumed.
 func compileTransposePermute(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	sh := [4]int32{op.DimM, op.DimN, op.DimK, int32(op.Pad[0])}
+	sh := [4]int32{op.DimM, op.DimN, op.DimK, intconv.Wrap[int32](op.Pad[0])}
 	var p4 [4]int32
 	for k := 0; k < 4; k++ {
 		p4[k] = int32((op.Flags >> (uint(k) * 2)) & 0x3)
@@ -57,15 +58,15 @@ func compileTransposePermute(ops []program.VMMicroOp, i int, bufs PlannedBuffers
 	outS[0] = outS[1] * outShape[1]
 	return []plannedCmd{{
 		kernel: backend.KERNEL_TRANSPOSE_PERMUTE,
-		grid:   [3]uint32{uint32((int(total) + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
+		grid:   [3]uint32{intconv.To[uint32]((int(total) + 255) / 256), 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, total), actF(bufs, op.OutOffset, total),
 		},
 		constOffsets: []int64{
 			pool.add(uint32(4)), pool.add(uint32(total)),
-			pool.add(uint32(inS[0]), uint32(inS[1]), uint32(inS[2]), uint32(inS[3])),
-			pool.add(uint32(outS[0]), uint32(outS[1]), uint32(outS[2]), uint32(outS[3])),
-			pool.add(uint32(p4[0]), uint32(p4[1]), uint32(p4[2]), uint32(p4[3])),
+			pool.add(intconv.Wrap[uint32](inS[0]), intconv.Wrap[uint32](inS[1]), intconv.Wrap[uint32](inS[2]), intconv.Wrap[uint32](inS[3])),
+			pool.add(intconv.Wrap[uint32](outS[0]), intconv.Wrap[uint32](outS[1]), intconv.Wrap[uint32](outS[2]), intconv.Wrap[uint32](outS[3])),
+			pool.add(intconv.Wrap[uint32](p4[0]), intconv.Wrap[uint32](p4[1]), intconv.Wrap[uint32](p4[2]), intconv.Wrap[uint32](p4[3])),
 		},
 		barrierAfter: true,
 	}}, 1, nil
@@ -77,7 +78,7 @@ func compileSoftmaxRows(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 	op := ops[i]
 	kernel := backend.KERNEL_SOFTMAX
 	consts := []int64{
-		pool.add(uint32(op.DimM)), pool.add(uint32(op.DimN)), pool.add(op.ScalarParam1),
+		pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(intconv.Wrap[uint32](op.DimN)), pool.add(op.ScalarParam1),
 	}
 	if op.Flags&program.SOFTMAX_CAUSAL_BIT != 0 {
 		kernel = backend.KERNEL_SOFTMAX_CAUSAL
@@ -85,7 +86,7 @@ func compileSoftmaxRows(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 	}
 	return []plannedCmd{{
 		kernel: kernel,
-		grid:   [3]uint32{uint32(op.DimM), 1, 1}, tg: [3]uint32{32, 1, 1},
+		grid:   [3]uint32{intconv.Wrap[uint32](op.DimM), 1, 1}, tg: [3]uint32{32, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, op.DimM*op.DimN),
 			actF(bufs, op.OutOffset, op.DimM*op.DimN),

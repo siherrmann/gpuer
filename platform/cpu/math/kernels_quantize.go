@@ -5,6 +5,7 @@ import (
 	stdmath "math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Load-time quantiser kernels (the CPU side of platform/rocm/shaders/quantization.hip quantize_q8_0_kernel).
@@ -42,7 +43,7 @@ func quantizeQ8_0(src []byte, srcType backend.QuantType, numBlocks int, dst []by
 			out := dst[b*q8_0BlockBytes:]
 			le.LittleEndian.PutUint16(out, float32ToFP16(d))
 			for j := 0; j < 32; j++ {
-				out[2+j] = byte(int8(stdmath.Round(float64(v[j] * id))))
+				out[2+j] = intconv.Wrap[byte](int8(stdmath.Round(float64(v[j] * id))))
 			}
 		}
 	})

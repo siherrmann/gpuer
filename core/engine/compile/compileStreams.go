@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // flashMaskedSpread is the number of threadgroups up to which the masked attention gives every query head its own:
@@ -36,11 +37,11 @@ func compileClampedSquareReLU(ops []program.VMMicroOp, i int, bufs PlannedBuffer
 		return nil, 0, err
 	}
 	op := ops[i]
-	n := uint32(op.DimM) * uint32(op.DimN)
+	n := intconv.Wrap[uint32](op.DimM) * intconv.Wrap[uint32](op.DimN)
 	return []plannedCmd{{
 		kernel: backend.KERNEL_CLAMPED_SQUARE_RELU,
 		grid:   [3]uint32{(n + 255) / 256, 1, 1}, tg: [3]uint32{256, 1, 1},
-		bufArgs:      []backend.DevicePtr{actF(bufs, op.OutOffset, int32(n))},
+		bufArgs:      []backend.DevicePtr{actF(bufs, op.OutOffset, intconv.Wrap[int32](n))},
 		constOffsets: []int64{pool.add(n), pool.add(op.ScalarParam1)},
 		barrierAfter: true,
 	}}, 1, nil
@@ -53,13 +54,13 @@ func compileStreamRead(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool
 		return nil, 0, err
 	}
 	op := ops[i]
-	rows, streams, dim := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK)
+	rows, streams, dim := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK)
 	return []plannedCmd{{
 		kernel: backend.KERNEL_STREAM_READ,
 		grid:   [3]uint32{rows, 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(rows*streams*dim)), wByte(bufs, op.InBOffset, streams*4), wByte(bufs, op.AuxOffset, dim*4),
-			actF(bufs, op.OutOffset, int32(rows*dim)),
+			actF(bufs, op.InAOffset, intconv.Wrap[int32](rows*streams*dim)), wByte(bufs, op.InBOffset, streams*4), wByte(bufs, op.AuxOffset, dim*4),
+			actF(bufs, op.OutOffset, intconv.Wrap[int32](rows*dim)),
 		},
 		constOffsets: []int64{pool.add(rows), pool.add(streams), pool.add(dim), pool.add(op.ScalarParam1)},
 		barrierAfter: true,
@@ -73,13 +74,13 @@ func compileStreamWrite(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 		return nil, 0, err
 	}
 	op := ops[i]
-	rows, streams, dim := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK)
+	rows, streams, dim := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK)
 	return []plannedCmd{{
 		kernel: backend.KERNEL_STREAM_WRITE,
 		grid:   [3]uint32{(rows*dim + 255) / 256, 1, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.OutOffset, int32(rows*streams*dim)), wByte(bufs, op.InBOffset, streams*streams*4), wByte(bufs, op.AuxOffset, streams*4),
-			actF(bufs, op.InAOffset, int32(rows*dim)),
+			actF(bufs, op.OutOffset, intconv.Wrap[int32](rows*streams*dim)), wByte(bufs, op.InBOffset, streams*streams*4), wByte(bufs, op.AuxOffset, streams*4),
+			actF(bufs, op.InAOffset, intconv.Wrap[int32](rows*dim)),
 		},
 		constOffsets: []int64{pool.add(rows), pool.add(streams), pool.add(dim)},
 		barrierAfter: true,
@@ -96,18 +97,18 @@ func compileDeltaProduct(ops []program.VMMicroOp, i int, bufs PlannedBuffers, po
 		return nil, 0, fmt.Errorf("CompileProgram: OP_DELTA_PRODUCT at index %d needs bufs.DeltaNetState and bufs.SeqPos", i)
 	}
 	op := ops[i]
-	seqs, rowsPerSeq, heads, updates := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK), op.Pad[0]
+	seqs, rowsPerSeq, heads, updates := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK), op.Pad[0]
 	d := program.DeltaProduct{Heads: int(heads), Updates: int(updates)}
-	rows := int32(seqs * rowsPerSeq)
+	rows := intconv.Wrap[int32](seqs * rowsPerSeq)
 	outDim := heads * program.DELTA_PRODUCT_VALUE
 	return []plannedCmd{{
 		kernel: backend.KERNEL_DELTA_PRODUCT,
 		grid:   [3]uint32{seqs * heads, 1, 1}, tg: [3]uint32{program.DELTA_PRODUCT_VALUE, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			deltaStateF(bufs, program.Join64(op.Pad[1], op.Pad[2]), int64(seqs)*int64(d.StateFloats())),
-			actF(bufs, op.InAOffset, rows*int32(d.MixedDim())), actF(bufs, op.InBOffset, rows*int32(d.ControlDim())),
+			actF(bufs, op.InAOffset, rows*intconv.To[int32](d.MixedDim())), actF(bufs, op.InBOffset, rows*intconv.To[int32](d.ControlDim())),
 			wByte(bufs, op.AuxOffset, heads*4), wByte(bufs, op.IndexOffset, heads*4), wByte(bufs, program.Join64(op.Pad[3], op.Pad[4]), outDim*4),
-			actF(bufs, op.OutOffset, rows*int32(outDim)), bufs.SeqPos,
+			actF(bufs, op.OutOffset, rows*intconv.Wrap[int32](outDim)), bufs.SeqPos,
 		},
 		constOffsets: []int64{
 			pool.add(rowsPerSeq), pool.add(seqs), pool.add(heads), pool.add(updates), pool.add(op.ScalarParam1), pool.add(op.ScalarParam2),
@@ -127,8 +128,8 @@ func compileTokenSelect(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 		return nil, 0, err
 	}
 	op := ops[i]
-	rows, heads, keyDim, top, slots := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK), op.Pad[0], op.Pad[1]
-	pass := uint32(program.TokenSelectRows(int(rows), int(slots)))
+	rows, heads, keyDim, top, slots := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK), op.Pad[0], op.Pad[1]
+	pass := intconv.To[uint32](program.TokenSelectRows(int(rows), int(slots)))
 	var cmds []plannedCmd
 	for first := uint32(0); first < rows; first += pass {
 		n := min(pass, rows-first)
@@ -136,8 +137,8 @@ func compileTokenSelect(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 			kernel: backend.TokenSelectKernel(bufs.KVQuantFmt),
 			grid:   [3]uint32{n, 1, 1}, tg: [3]uint32{256, 1, 1},
 			bufArgs: []backend.DevicePtr{
-				actF(bufs, op.InAOffset, int32(rows*heads*keyDim)), actF(bufs, op.InBOffset, int32(rows*heads)), kvPlane(bufs, op.AuxOffset),
-				actF(bufs, op.IndexOffset, int32(pass*slots)), actF(bufs, op.OutOffset, int32(rows)*int32(program.TokenMaskWords(int(slots)))),
+				actF(bufs, op.InAOffset, intconv.Wrap[int32](rows*heads*keyDim)), actF(bufs, op.InBOffset, intconv.Wrap[int32](rows*heads)), kvPlane(bufs, op.AuxOffset),
+				actF(bufs, op.IndexOffset, intconv.Wrap[int32](pass*slots)), actF(bufs, op.OutOffset, intconv.Wrap[int32](rows)*intconv.To[int32](program.TokenMaskWords(int(slots)))),
 				bufs.State, bufs.SeqPos,
 			},
 			constOffsets: []int64{pool.add(first), pool.add(n), pool.add(heads), pool.add(keyDim), pool.add(top), pool.add(slots)},
@@ -159,18 +160,18 @@ func compileFlashAttentionMasked(ops []program.VMMicroOp, i int, bufs PlannedBuf
 		return nil, 0, err
 	}
 	op := ops[i]
-	rows, heads, headDim, kvHeads, slots := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK), op.Pad[0], op.Pad[1]
+	rows, heads, headDim, kvHeads, slots := intconv.Wrap[uint32](op.DimM), intconv.Wrap[uint32](op.DimN), intconv.Wrap[uint32](op.DimK), op.Pad[0], op.Pad[1]
 	groups := heads / min(heads/kvHeads, program.FLASH_MASKED_HEAD_GROUP)
 	if rows*heads <= flashMaskedSpread {
 		groups = heads
 	}
-	n := int32(rows * heads * headDim)
+	n := intconv.Wrap[int32](rows * heads * headDim)
 	return []plannedCmd{{
 		kernel: backend.FlashAttentionMaskedKernel(bufs.KVQuantFmt),
 		grid:   [3]uint32{groups, rows, 1}, tg: [3]uint32{256, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			actF(bufs, op.InAOffset, n), kvPlane(bufs, op.AuxOffset), kvPlane(bufs, op.InBOffset),
-			actF(bufs, op.IndexOffset, int32(rows)*int32(program.TokenMaskWords(int(slots)))), actF(bufs, op.OutOffset, n), bufs.State, bufs.SeqPos,
+			actF(bufs, op.IndexOffset, intconv.Wrap[int32](rows)*intconv.To[int32](program.TokenMaskWords(int(slots)))), actF(bufs, op.OutOffset, n), bufs.State, bufs.SeqPos,
 		},
 		constOffsets: []int64{pool.add(rows), pool.add(heads), pool.add(kvHeads), pool.add(headDim), pool.add(slots), pool.add(op.ScalarParam1)},
 		barrierAfter: true,

@@ -7,6 +7,8 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 const (
@@ -70,7 +72,7 @@ func dequantRow(qt backend.QuantType, row []byte, out []float32, k int) {
 			d := blockScaleHalf(blk, 0)
 			o := out[b*32 : b*32+32]
 			for i := 0; i < 32; i++ {
-				o[i] = float32(int8(blk[2+i])) * d
+				o[i] = float32(intconv.Wrap[int8](blk[2+i])) * d
 			}
 		}
 	case backend.QUANT_Q_4_K:
@@ -91,7 +93,7 @@ func dequantRow(qt backend.QuantType, row []byte, out []float32, k int) {
 		}
 	case backend.QUANT_FP_8:
 		for i := 0; i < k; i++ {
-			out[i] = float32(int8(row[i])) / 127.0
+			out[i] = float32(intconv.Wrap[int8](row[i])) / 127.0
 		}
 	default:
 		for i := 0; i < k && i*4+4 <= len(row); i++ {
@@ -169,8 +171,8 @@ func quantMatMul(a []float32, w []byte, c []float32, m, n, k int, transposeA boo
 		return nil
 	}
 
-	if isFP32Weights(qt) && uintptr(unsafe.Pointer(&w[0]))%4 == 0 {
-		wf := unsafe.Slice((*float32)(unsafe.Pointer(&w[0])), n*k)
+	if isFP32Weights(qt) && uintptr(unsafe.Pointer(&w[0]))%4 == 0 { // #nosec G103 -- only the address is read, for the alignment or overlap check
+		wf := membytes.As[float32](w)[:n*k]
 		return gemmF32(false, true, m, n, k, 1, a, k, wf, k, 0, c, n)
 	}
 
@@ -233,7 +235,7 @@ func quantSmallMTile(qt backend.QuantType, a []float32, w []byte, c []float32, m
 			for r := 0; r < tail; r++ {
 				c[(full+r)*n+j] = o2[r]
 				if pair {
-					c[(full+r)*n+j+1] = o2[4+r]
+					c[(full+r)*n+j+1] = o2[4+r] // #nosec G602 -- r < tail < 4 and o2 has 8 values
 				}
 			}
 		}

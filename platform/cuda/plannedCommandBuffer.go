@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // maxPlannedKernelArgs mirrors the 31-buffer ICB limit (core/engine/compile's maxKernelBuffers) with a little headroom.
@@ -86,7 +87,7 @@ func (c *cudaPlannedComputeCommand) SetKernelBuffer(buffer backend.DevicePtr, of
 	}
 	var addr uintptr
 	if buffer != nil {
-		addr = buffer.Uintptr() + uintptr(offset)
+		addr = buffer.Uintptr() + intconv.To[uintptr](offset)
 	}
 	cmd.bufArgs[index] = addr
 }
@@ -167,7 +168,7 @@ func captureCommands(cmds []cudaPlannedCmd, streamHandle uintptr) error {
 		copy(argStorage[i], cmd.bufArgs)
 		kernelArgs := make([]unsafe.Pointer, len(argStorage[i]))
 		for j := range argStorage[i] {
-			kernelArgs[j] = unsafe.Pointer(&argStorage[i][j])
+			kernelArgs[j] = unsafe.Pointer(&argStorage[i][j]) // #nosec G103 -- the driver reads the kernel arguments through their addresses
 		}
 		var argsPtr *unsafe.Pointer
 		if len(kernelArgs) > 0 {

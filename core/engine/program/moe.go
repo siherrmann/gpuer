@@ -1,6 +1,9 @@
 package program
 
-import "github.com/siherrmann/gpuer/backend"
+import (
+	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // Mixture-of-experts ops (see platform/*/shaders/moe.hip for the kernels and the layout contract).
 //
@@ -58,13 +61,13 @@ func MoEScratchLayout(nTok, topK int) MoEScratch {
 	var s MoEScratch
 	cur := uint64(0)
 	s.Ids = cur
-	cur = up(cur + uint64(nTok*topK))
+	cur = up(cur + intconv.To[uint64](nTok*topK))
 	s.Wts = cur
-	cur = up(cur + uint64(nTok*topK))
+	cur = up(cur + intconv.To[uint64](nTok*topK))
 	s.Counts = cur
 	cur = up(cur + MoEMaxExperts)
 	s.Pairs = cur
-	cur = up(cur + uint64(MoEMaxExperts*nTok))
+	cur = up(cur + intconv.To[uint64](MoEMaxExperts*nTok))
 	s.Active = cur
 	cur = up(cur + MoEMaxExperts)
 	s.NActive = cur
@@ -77,8 +80,8 @@ func MoEScratchLayout(nTok, topK int) MoEScratch {
 func (b *ProgramBuilder) MoERoute(logitsOffset, scratchOffset uint64, nTok, nExperts, topK int, flags uint32, scale float32, layer int) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_MOE_ROUTE), InAOffset: logitsOffset, OutOffset: scratchOffset,
-		DimM: int32(nTok), DimN: int32(nExperts), DimK: int32(topK), Flags: flags, ScalarParam1: scale,
-		Pad: [8]uint32{uint32(layer)},
+		DimM: intconv.To[int32](nTok), DimN: intconv.To[int32](nExperts), DimK: intconv.To[int32](topK), Flags: flags, ScalarParam1: scale,
+		Pad: [8]uint32{intconv.To[uint32](layer)},
 	})
 	return b
 }
@@ -89,8 +92,8 @@ func (b *ProgramBuilder) MoERoute(logitsOffset, scratchOffset uint64, nTok, nExp
 func (b *ProgramBuilder) MoEGateUp(xOffset, actOffset, scratchOffset uint64, nTok, inDim, outDim, topK int, matBytes uint32, layer, expertsPerLayer int, quant VMQuantType) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_MOE_GATE_UP), InAOffset: xOffset, OutOffset: actOffset, AuxOffset: scratchOffset,
-		DimM: int32(inDim), DimN: int32(outDim), DimK: int32(nTok), Flags: uint32(quant),
-		Pad: [8]uint32{uint32(topK), matBytes, uint32(layer), uint32(expertsPerLayer)},
+		DimM: intconv.To[int32](inDim), DimN: intconv.To[int32](outDim), DimK: intconv.To[int32](nTok), Flags: uint32(quant),
+		Pad: [8]uint32{intconv.To[uint32](topK), matBytes, intconv.To[uint32](layer), intconv.To[uint32](expertsPerLayer)},
 	})
 	return b
 }
@@ -101,8 +104,8 @@ func (b *ProgramBuilder) MoEGateUp(xOffset, actOffset, scratchOffset uint64, nTo
 func (b *ProgramBuilder) MoEDown(actOffset, yOffset, scratchOffset uint64, nTok, inDim, outDim, topK int, matBytes uint32, layer, expertsPerLayer int, quant VMQuantType) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_MOE_DOWN), InAOffset: actOffset, OutOffset: yOffset, AuxOffset: scratchOffset,
-		DimM: int32(inDim), DimN: int32(outDim), DimK: int32(nTok), Flags: uint32(quant),
-		Pad: [8]uint32{uint32(topK), matBytes, uint32(layer), uint32(expertsPerLayer)},
+		DimM: intconv.To[int32](inDim), DimN: intconv.To[int32](outDim), DimK: intconv.To[int32](nTok), Flags: uint32(quant),
+		Pad: [8]uint32{intconv.To[uint32](topK), matBytes, intconv.To[uint32](layer), intconv.To[uint32](expertsPerLayer)},
 	})
 	return b
 }
@@ -116,7 +119,7 @@ func (b *ProgramBuilder) MoECombine(yOffset, sharedOffset, hiddenOffset, outOffs
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_MOE_COMBINE), InAOffset: yOffset, InBOffset: sharedOffset, IndexOffset: hiddenOffset,
 		OutOffset: outOffset, AuxOffset: scratchOffset,
-		DimM: int32(nTok), DimN: int32(hidden), DimK: int32(topK), Flags: flags,
+		DimM: intconv.To[int32](nTok), DimN: intconv.To[int32](hidden), DimK: intconv.To[int32](topK), Flags: flags,
 	})
 	return b
 }
@@ -126,8 +129,8 @@ func (b *ProgramBuilder) MoECombine(yOffset, sharedOffset, hiddenOffset, outOffs
 func (b *ProgramBuilder) MoERouteFromHidden(hiddenOffset, routerWeightOffset, logitsOffset, scratchOffset uint64, nTok, nExperts, hidden, topK int, flags uint32, scale float32, layer int) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_MOE_ROUTE), InAOffset: logitsOffset, InBOffset: hiddenOffset, AuxOffset: routerWeightOffset, OutOffset: scratchOffset,
-		DimM: int32(nTok), DimN: int32(nExperts), DimK: int32(topK), Flags: flags | MOE_ROUTE_FUSED_LOGITS, ScalarParam1: scale,
-		Pad: [8]uint32{uint32(layer), uint32(hidden)},
+		DimM: intconv.To[int32](nTok), DimN: intconv.To[int32](nExperts), DimK: intconv.To[int32](topK), Flags: flags | MOE_ROUTE_FUSED_LOGITS, ScalarParam1: scale,
+		Pad: [8]uint32{intconv.To[uint32](layer), intconv.To[uint32](hidden)},
 	})
 	return b
 }

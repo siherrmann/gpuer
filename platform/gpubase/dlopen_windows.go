@@ -31,7 +31,7 @@ func OpenLibrary(name string) (uintptr, error) {
 	if err != nil {
 		return 0, err
 	}
-	r1, _, errno := procLoadLibEx.Call(uintptr(unsafe.Pointer(p)), 0, loadWithAlteredSearchPath)
+	r1, _, errno := procLoadLibEx.Call(uintptr(unsafe.Pointer(p)), 0, loadWithAlteredSearchPath) // #nosec G103 -- the system call takes the address of the value
 	if r1 == 0 {
 		return 0, errno
 	}

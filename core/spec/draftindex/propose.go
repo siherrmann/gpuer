@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/core/spec/tree"
 )
 
@@ -85,7 +86,7 @@ func (ix *Index) propose(ctx context.Context, s SessionID, ctxToks []int32, budg
 	}
 	q := buf[:len(tail)]
 	for i, v := range tail {
-		q[i] = uint32(v)
+		q[i] = intconv.Wrap[uint32](v)
 	}
 	res := ix.lookup(ss, s.Tenant, q)
 	ix.m.lookups.Add(1)
@@ -111,7 +112,7 @@ func (ix *Index) propose(ctx context.Context, s SessionID, ctxToks []int32, budg
 		for _, c := range r.Conts {
 			path = path[:0]
 			for _, v := range c {
-				path = append(path, int32(v))
+				path = append(path, intconv.Wrap[int32](v))
 			}
 			b.Add(path, w)
 			added = true

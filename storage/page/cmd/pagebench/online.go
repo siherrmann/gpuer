@@ -9,6 +9,7 @@ import (
 
 	"github.com/siherrmann/gpuer/core/graph"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/page"
 )
 
@@ -64,7 +65,7 @@ func online(n, pb, queries, dim int, seed int64) {
 		copy(sz, s.Size[lo:hi])
 		l := page.PackOrder(ord, sz, pb)
 		for v := 0; v < hi-lo; v++ {
-			pageOf[lo+v] = int32(base) + l.Page[v]
+			pageOf[lo+v] = intconv.To[int32](base) + l.Page[v]
 		}
 		return base + l.NPages
 	}
@@ -146,7 +147,7 @@ func online(n, pb, queries, dim int, seed int64) {
 					c = par[s.Lab[1][t]]
 				}
 				if c == nil {
-					out = append(out, int32(rng.Intn(cp)))
+					out = append(out, intconv.To[int32](rng.Intn(cp)))
 					continue
 				}
 				k := sort.Search(len(c), func(i int) bool { return int(c[i]) >= cp })
@@ -223,7 +224,7 @@ func tailLayout(pageOf []int32, pages, sealedTo, cp int, size []uint32, pb int) 
 	used := map[int32]int32{}
 	for v := 0; v < sealedTo; v++ {
 		if _, ok := used[out[v]]; !ok {
-			used[out[v]] = int32(len(used))
+			used[out[v]] = intconv.To[int32](len(used))
 		}
 		out[v] = used[out[v]]
 	}
@@ -231,7 +232,7 @@ func tailLayout(pageOf []int32, pages, sealedTo, cp int, size []uint32, pb int) 
 	if cp > sealedTo {
 		t := page.PackOrder(page.ArrivalOrder(cp-sealedTo), size[sealedTo:cp], pb)
 		for v := 0; v < cp-sealedTo; v++ {
-			out[sealedTo+v] = int32(np) + t.Page[v]
+			out[sealedTo+v] = intconv.To[int32](np) + t.Page[v]
 		}
 		np += t.NPages
 	}

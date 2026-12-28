@@ -525,7 +525,7 @@ func (g *faultFile) Write(b []byte) (int, error) {
 	err, torn := g.f.op("write", g.p)
 	if err != nil {
 		if torn && len(b) > 1 {
-			g.File.Write(b[:len(b)/2])
+			_, _ = g.File.Write(b[:len(b)/2])
 		}
 		return 0, err
 	}

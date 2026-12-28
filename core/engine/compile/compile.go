@@ -56,11 +56,12 @@ package compile
 import (
 	"fmt"
 	"strings"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // maxKernelBuffers mirrors the maxKernelBufferBindCount the ICB descriptor
@@ -284,7 +285,7 @@ func (c *CompiledProgram) SetTokenPos(tokenPos, maxSeqLen uint32) error {
 		return nil
 	}
 	words := [2]uint32{tokenPos, maxSeqLen}
-	if err := c.driver.MemcpyH2D(c.state, unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), 8)); err != nil {
+	if err := c.driver.MemcpyH2D(c.state, membytes.Of(words[:])); err != nil {
 		return fmt.Errorf("SetTokenPos: patching state buffer: %w", err)
 	}
 	return nil
@@ -323,9 +324,9 @@ func (p *constPool) add(vals ...any) int64 {
 	for _, v := range vals {
 		switch x := v.(type) {
 		case uint32:
-			p.bytes = append(p.bytes, unsafe.Slice((*byte)(unsafe.Pointer(&x)), 4)...)
+			p.bytes = append(p.bytes, membytes.OfValue(&x)...)
 		case float32:
-			p.bytes = append(p.bytes, unsafe.Slice((*byte)(unsafe.Pointer(&x)), 4)...)
+			p.bytes = append(p.bytes, membytes.OfValue(&x)...)
 		default:
 			panic(fmt.Sprintf("constPool.add: unsupported scalar type %T", v))
 		}
@@ -334,36 +335,36 @@ func (p *constPool) add(vals ...any) int64 {
 }
 
 func actF(bufs PlannedBuffers, floatOffset uint64, count int32) backend.DevicePtr {
-	return bufs.ActPool.Offset(int64(floatOffset)*4, int64(count)*4)
+	return bufs.ActPool.Offset(intconv.To[int64](floatOffset)*4, int64(count)*4)
 }
 
 // loraF resolves a float offset into the LoRA adapter pool.
 func loraF(bufs PlannedBuffers, floatOffset uint64, count int32) backend.DevicePtr {
-	return bufs.LoRA.Offset(int64(floatOffset)*4, int64(count)*4)
+	return bufs.LoRA.Offset(intconv.To[int64](floatOffset)*4, int64(count)*4)
 }
 
 func wByte(bufs PlannedBuffers, byteOffset uint64, size uint32) backend.DevicePtr {
 	if len(bufs.WeightChunks.Buffers) > 0 {
 		chunk, local := bufs.WeightChunks.Resolve(byteOffset)
-		return chunk.Offset(int64(local), int64(size))
+		return chunk.Offset(intconv.To[int64](local), int64(size))
 	}
-	return bufs.Weights.Offset(int64(byteOffset), int64(size))
+	return bufs.Weights.Offset(intconv.To[int64](byteOffset), int64(size))
 }
 
 // pinnedByte views the pinned-row buffer at a byte offset.
 func pinnedByte(bufs PlannedBuffers, byteOffset uint64, size uint32) backend.DevicePtr {
-	return bufs.PinnedRows.Offset(int64(byteOffset), int64(size))
+	return bufs.PinnedRows.Offset(intconv.To[int64](byteOffset), int64(size))
 }
 
 func kvF(bufs PlannedBuffers, floatOffset uint64, count int64) backend.DevicePtr {
 	if len(bufs.KVChunks.Buffers) > 0 {
 		chunk, local := bufs.KVChunks.Resolve(floatOffset * 4)
-		return chunk.Offset(int64(local), count*4)
+		return chunk.Offset(intconv.To[int64](local), count*4)
 	}
 	if bufs.KV == nil {
 		return nil
 	}
-	return bufs.KV.Offset(int64(floatOffset)*4, count*4)
+	return bufs.KV.Offset(intconv.To[int64](floatOffset)*4, count*4)
 }
 
 func minU32(a, b uint32) uint32 {
@@ -403,7 +404,7 @@ func auditBinding(kernel string, argIndex int, poolName string, pool, v backend.
 	if pool == nil || v == nil {
 		return rangeAudit{}, false
 	}
-	off := int64(v.RawPointer()) - int64(pool.RawPointer())
+	off := intconv.Wrap[int64](v.RawPointer()) - intconv.Wrap[int64](pool.RawPointer())
 	if off < 0 || off+v.Size() > pool.Size() {
 		return rangeAudit{
 			kernel: kernel, argIndex: argIndex, pool: poolName,

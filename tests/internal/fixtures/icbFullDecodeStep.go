@@ -5,6 +5,7 @@ import (
 	"math"
 
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -31,7 +32,7 @@ func FullDecodeActLayout(numLayers int) FullDecodeOffsets {
 	o.TokIds = 0
 
 	o.PleScratch = 4
-	o.HiddenIn = o.PleScratch + uint64(numLayers)*FUSED_PLE_DIM
+	o.HiddenIn = o.PleScratch + intconv.To[uint64](numLayers)*FUSED_PLE_DIM
 	o.NormIn = o.HiddenIn + ATTN_HIDDEN_DIM
 	o.ActQ = o.NormIn + ATTN_HIDDEN_DIM
 	o.ActK = o.ActQ + qDim
@@ -69,33 +70,33 @@ func BuildFullDecodeStepProgram(o FullDecodeOffsets, wp *FusedLayerWeightPool, l
 		kCacheOffset := uint64(int64(l) * int64(kPlane) * 2)
 		vCacheOffset := kCacheOffset + uint64(kPlane)
 		pleVecOff := o.PleScratch + uint64(l)*FUSED_PLE_DIM
-		kb.RMSNormBatched(o.HiddenIn, uint64(wp.OffAttnNorm), o.NormIn, ATTN_HIDDEN_DIM, 1e-6, 0, 1).
-			QuantizedGEMV(o.NormIn, uint64(wp.OffQ), o.ActQ, ATTN_HIDDEN_DIM, qDim, gprogram.QUANT_Q_4_K).
-			QuantizedGEMV(o.NormIn, uint64(wp.OffK), o.ActK, ATTN_HIDDEN_DIM, kvDim, gprogram.QUANT_Q_4_K).
-			QuantizedGEMV(o.NormIn, uint64(wp.OffV), o.ActV, ATTN_HIDDEN_DIM, kvDim, gprogram.QUANT_Q_4_K).
-			QKVNormWithVCacheFusion(o.ActQ, o.ActK, o.ActV, uint64(wp.OffQNorm), uint64(wp.OffKNorm),
+		kb.RMSNormBatched(o.HiddenIn, intconv.To[uint64](wp.OffAttnNorm), o.NormIn, ATTN_HIDDEN_DIM, 1e-6, 0, 1).
+			QuantizedGEMV(o.NormIn, intconv.To[uint64](wp.OffQ), o.ActQ, ATTN_HIDDEN_DIM, qDim, gprogram.QUANT_Q_4_K).
+			QuantizedGEMV(o.NormIn, intconv.To[uint64](wp.OffK), o.ActK, ATTN_HIDDEN_DIM, kvDim, gprogram.QUANT_Q_4_K).
+			QuantizedGEMV(o.NormIn, intconv.To[uint64](wp.OffV), o.ActV, ATTN_HIDDEN_DIM, kvDim, gprogram.QUANT_Q_4_K).
+			QKVNormWithVCacheFusion(o.ActQ, o.ActK, o.ActV, intconv.To[uint64](wp.OffQNorm), intconv.To[uint64](wp.OffKNorm),
 				ATTN_N_HEADS, ATTN_NKV_HEADS, ATTN_HEAD_DIM, 1e-6, 0x100|1, vCacheOffset, ATTN_WINDOW_SIZE, circular).
 			RoPEAdvanced(o.ActQ, o.ActK, ATTN_N_HEADS, ATTN_NKV_HEADS, ATTN_HEAD_DIM, gprogram.RoPEConfig{
 				Mode: gprogram.RO_PE_NEO_X, RotaryDim: ATTN_HEAD_DIM, ThetaBase: ATTN_THETA,
 				FuseKCache: true, KCacheOffset: kCacheOffset, WindowSize: ATTN_WINDOW_SIZE, Circular: circular,
 			}).
 			FlashAttentionBatchedDecodeSplitRing(o.ActQ, kCacheOffset, vCacheOffset, o.AttnOut, o.Partials, 1, ATTN_N_HEADS, ATTN_NKV_HEADS, ATTN_HEAD_DIM, scale, 0.0, ATTN_WINDOW_SIZE, ATTN_WINDOW_SIZE).
-			QuantizedGEMV(o.AttnOut, uint64(wp.OffWo), o.WoOut, qDim, ATTN_HIDDEN_DIM, gprogram.QUANT_Q_4_K).
-			RMSNormBatchedWithResidualAdd(o.WoOut, uint64(wp.OffPostAttnNorm), o.HiddenIn, o.HiddenIn, ATTN_HIDDEN_DIM, 1e-6, 0, 1).
-			RMSNormBatched(o.HiddenIn, uint64(wp.OffMLPNorm), o.FfnIn, ATTN_HIDDEN_DIM, 1e-6, 0, 1).
-			QuantizedGEMV(o.FfnIn, uint64(wp.OffGate), o.FfnGate, ATTN_HIDDEN_DIM, MLP_INTER_DIM, gprogram.QUANT_Q_4_K).
-			QuantizedGEMV(o.FfnIn, uint64(wp.OffUp), o.FfnUp, ATTN_HIDDEN_DIM, MLP_INTER_DIM, gprogram.QUANT_Q_4_K).
+			QuantizedGEMV(o.AttnOut, intconv.To[uint64](wp.OffWo), o.WoOut, qDim, ATTN_HIDDEN_DIM, gprogram.QUANT_Q_4_K).
+			RMSNormBatchedWithResidualAdd(o.WoOut, intconv.To[uint64](wp.OffPostAttnNorm), o.HiddenIn, o.HiddenIn, ATTN_HIDDEN_DIM, 1e-6, 0, 1).
+			RMSNormBatched(o.HiddenIn, intconv.To[uint64](wp.OffMLPNorm), o.FfnIn, ATTN_HIDDEN_DIM, 1e-6, 0, 1).
+			QuantizedGEMV(o.FfnIn, intconv.To[uint64](wp.OffGate), o.FfnGate, ATTN_HIDDEN_DIM, MLP_INTER_DIM, gprogram.QUANT_Q_4_K).
+			QuantizedGEMV(o.FfnIn, intconv.To[uint64](wp.OffUp), o.FfnUp, ATTN_HIDDEN_DIM, MLP_INTER_DIM, gprogram.QUANT_Q_4_K).
 			SwiGLU(o.FfnGate, o.FfnUp, o.FfnActOut, MLP_INTER_DIM).
-			Q4KGEMVWithResidualAdd(o.FfnActOut, uint64(wp.OffDown), o.HiddenIn, o.HiddenIn, MLP_INTER_DIM, ATTN_HIDDEN_DIM).
-			QuantizedGEMV(o.HiddenIn, uint64(wp.OffInpGate), o.PleGate, ATTN_HIDDEN_DIM, FUSED_PLE_DIM, gprogram.QUANT_Q_4_K).
+			Q4KGEMVWithResidualAdd(o.FfnActOut, intconv.To[uint64](wp.OffDown), o.HiddenIn, o.HiddenIn, MLP_INTER_DIM, ATTN_HIDDEN_DIM).
+			QuantizedGEMV(o.HiddenIn, intconv.To[uint64](wp.OffInpGate), o.PleGate, ATTN_HIDDEN_DIM, FUSED_PLE_DIM, gprogram.QUANT_Q_4_K).
 			GELU(o.PleGate, o.PleGate, FUSED_PLE_DIM).
 			ElementwiseMul(o.PleGate, pleVecOff, o.PleGate, FUSED_PLE_DIM).
-			QuantizedGEMV(o.PleGate, uint64(wp.OffProj), o.HighwayOut, FUSED_PLE_DIM, ATTN_HIDDEN_DIM, gprogram.QUANT_Q_4_K).
+			QuantizedGEMV(o.PleGate, intconv.To[uint64](wp.OffProj), o.HighwayOut, FUSED_PLE_DIM, ATTN_HIDDEN_DIM, gprogram.QUANT_Q_4_K).
 			ResidualAdd(o.HiddenIn, o.HighwayOut, o.HiddenIn, ATTN_HIDDEN_DIM, 1.0).
 			Scale(o.HiddenIn, o.HiddenIn, ATTN_HIDDEN_DIM, 0.9)
 	}
 
-	kb.RMSNormBatched(o.HiddenIn, uint64(wp.OffAttnNorm), o.FinalNormOut, ATTN_HIDDEN_DIM, 1e-6, 0, 1)
+	kb.RMSNormBatched(o.HiddenIn, intconv.To[uint64](wp.OffAttnNorm), o.FinalNormOut, ATTN_HIDDEN_DIM, 1e-6, 0, 1)
 
 	prog, err := kb.Build()
 	if err != nil {

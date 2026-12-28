@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/seglog"
 )
 
@@ -49,8 +50,8 @@ func (s *Store) writeJob(job *putJob) error {
 			continue
 		}
 		now := time.Now().UnixMilli()
-		e := &Entry{Key: key, Parent: parent, Kind: job.kind, StartPos: uint32(c.start), NTok: uint32(c.n), RingFrom: int32(ringFrom),
-			Loc: loc, Span: uint32(loc.Span(seglog.PageSize)), LastAccess: now, Created: now,
+		e := &Entry{Key: key, Parent: parent, Kind: job.kind, StartPos: intconv.To[uint32](c.start), NTok: intconv.To[uint32](c.n), RingFrom: intconv.To[int32](ringFrom),
+			Loc: loc, Span: intconv.To[uint32](loc.Span(seglog.PageSize)), LastAccess: now, Created: now,
 			Flops: float32(job.m.Cost.PrefillFlops(c.start, c.n))}
 		old := s.ix.get(key)
 		if old != nil {

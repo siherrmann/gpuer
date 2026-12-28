@@ -1,11 +1,13 @@
 package chunkstore
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/seglog"
 )
 
@@ -99,7 +101,7 @@ func Open(cfg Config) (*Store, error) {
 	}
 	ix, err := openIndex(cfg.Dir)
 	if err != nil {
-		lg.Close()
+		_ = lg.Close()
 		return nil, err
 	}
 	s := &Store{cfg: cfg, log: lg, ix: ix}
@@ -108,7 +110,7 @@ func Open(cfg Config) (*Store, error) {
 	s.host = newHostCache(cfg.HostBudgetBytes)
 	s.bufs = newBufPool(cfg.PinHost)
 	if err := s.recover(); err != nil {
-		s.Close()
+		_ = s.Close()
 		return nil, err
 	}
 	s.wq = make(chan *putJob, cfg.QueueDepth)
@@ -171,8 +173,8 @@ func (s *Store) rescan(from uint32) error {
 			return true
 		}
 		now := time.Now().UnixMilli()
-		e := &Entry{Key: h.Key, Parent: h.Parent, Kind: h.Kind, StartPos: uint32(h.StartPos), NTok: uint32(h.NTok),
-			RingFrom: int32(h.RingFrom), Loc: r.Loc, Span: uint32(r.Loc.Span(seglog.PageSize)), LastAccess: now, Created: now}
+		e := &Entry{Key: h.Key, Parent: h.Parent, Kind: h.Kind, StartPos: intconv.To[uint32](h.StartPos), NTok: intconv.To[uint32](h.NTok),
+			RingFrom: intconv.To[int32](h.RingFrom), Loc: r.Loc, Span: intconv.To[uint32](r.Loc.Span(seglog.PageSize)), LastAccess: now, Created: now}
 		s.ix.put(e)
 		s.st.recovered.Add(1)
 		return true
@@ -207,8 +209,7 @@ func (s *Store) Flush() error {
 	for s.pending.Load() > 0 {
 		time.Sleep(time.Millisecond)
 	}
-	s.ix.flush()
-	return s.log.Sync()
+	return errors.Join(s.ix.flush(), s.log.Sync())
 }
 
 // Close drains write-behind, checkpoints the index and closes the log.

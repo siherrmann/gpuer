@@ -2,12 +2,13 @@ package engine
 
 import (
 	"fmt"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/compile"
 	"github.com/siherrmann/gpuer/core/engine/graph"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // commitEvery: flush the deferred command buffer every N chained decode
@@ -65,7 +66,7 @@ func (r *VMRunner) runProgram(ctx backend.DriverContext, name string, prog *prog
 		if err := r.driver.SynchronizeDevice(); err != nil {
 			return fmt.Errorf("replay %d: awaiting the previous replay: %w", i, err)
 		}
-		state.TokenPos = basePos + int32(i)
+		state.TokenPos = basePos + intconv.To[int32](i)
 		if err := r.uploadState(ctx, bufs.State, stateBytes(&state)); err != nil {
 			return fmt.Errorf("replay %d: advancing the token position: %w", i, err)
 		}
@@ -78,7 +79,7 @@ func (r *VMRunner) runProgram(ctx backend.DriverContext, name string, prog *prog
 
 // stateBytes is the raw byte view of a runtime state, as the device reads it.
 func stateBytes(state *program.VMRuntimeState) []byte {
-	return (*[unsafe.Sizeof(program.VMRuntimeState{})]byte)(unsafe.Pointer(state))[:]
+	return membytes.OfValue(state)
 }
 
 // plannedBuffersFor is the buffer set the compiler addresses: the arena of the

@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 const (
@@ -153,12 +154,12 @@ func dequantInto(in []byte, out []float32, n int, f dqFmt) {
 			for b := lo; b < hi; b++ {
 				scale := blockScaleHalf(in, b*bb)
 				for i := 0; i < 32 && b*32+i < n; i++ {
-					out[b*32+i] = float32(int8(in[b*bb+2+i])) * scale
+					out[b*32+i] = float32(intconv.Wrap[int8](in[b*bb+2+i])) * scale
 				}
 			}
 		case DQ_FP_8:
 			for i := lo; i < hi; i++ {
-				out[i] = float32(int8(in[i])) / 127
+				out[i] = float32(intconv.Wrap[int8](in[i])) / 127
 			}
 		case DQ_BF_16:
 			for i := lo; i < hi; i++ {

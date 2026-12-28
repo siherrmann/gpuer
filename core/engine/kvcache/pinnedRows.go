@@ -6,6 +6,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // QuantRowBytes is the byte size of one row of k weights in the quantised format q.
@@ -108,7 +109,7 @@ func NewPinnedRows(driver backend.GPUDriver, specs []PinnedLayerSpec) (*PinnedRo
 	reserve := func(m PinnedMatSpec) uint64 {
 		off := cur
 		cur += m.bytes()
-		return uint64(off)
+		return intconv.To[uint64](off)
 	}
 	fillNow := func(blob []byte, off uint64, m PinnedMatSpec) error {
 		n := m.bytes()
@@ -118,7 +119,7 @@ func NewPinnedRows(driver backend.GPUDriver, specs []PinnedLayerSpec) (*PinnedRo
 		if m.SrcOff < 0 || m.SrcOff+n > int64(len(blob)) {
 			return fmt.Errorf("pinned-row store: matrix [%d,%d) out of blob (%d B)", m.SrcOff, m.SrcOff+n, len(blob))
 		}
-		if err := driver.MemcpyH2D(buf.Offset(int64(off), n), blob[m.SrcOff:m.SrcOff+n]); err != nil {
+		if err := driver.MemcpyH2D(buf.Offset(intconv.To[int64](off), n), blob[m.SrcOff:m.SrcOff+n]); err != nil {
 			return fmt.Errorf("pinned-row store: copy: %w", err)
 		}
 		return nil
@@ -208,7 +209,7 @@ func (h *PinnedRows) fillPendingLocked(layer int, p pendingPinnedLayer) error {
 		if m.SrcOff < 0 || m.SrcOff+n > int64(len(blob)) {
 			return fmt.Errorf("matrix [%d,%d) out of blob (%d B)", m.SrcOff, m.SrcOff+n, len(blob))
 		}
-		return h.driver.MemcpyH2D(h.buf.Offset(int64(off), n), blob[m.SrcOff:m.SrcOff+n])
+		return h.driver.MemcpyH2D(h.buf.Offset(intconv.To[int64](off), n), blob[m.SrcOff:m.SrcOff+n])
 	}
 	if err := copyOne(lo.gateOff, p.gate); err != nil {
 		return err

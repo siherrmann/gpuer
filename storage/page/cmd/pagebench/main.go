@@ -15,6 +15,7 @@ import (
 
 	"github.com/siherrmann/gpuer/core/graph"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/page"
 )
 
@@ -41,7 +42,7 @@ func (c *Ctx) coords3() []float32 {
 }
 
 func noisy(h [][]int32, frac float64, seed int64) [][]int32 {
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	n := len(h[0])
 	out := make([][]int32, len(h))
 	for l := range h {
@@ -170,7 +171,7 @@ func applyPart(c *Ctx, w *page.Workload, part string) (*Ctx, *page.Workload) {
 	case "adj":
 		sz := make([]uint32, c.G.N())
 		for v := range sz {
-			sz[v] = 16 + uint32(c.G.Deg(int32(v)))*8
+			sz[v] = 16 + intconv.To[uint32](c.G.Deg(int32(v)))*8
 		}
 		c.Size, w = sz, w.Part(true, false)
 	case "text":
@@ -182,7 +183,9 @@ func applyPart(c *Ctx, w *page.Workload, part string) (*Ctx, *page.Workload) {
 func tables(c *Ctx, w *page.Workload, pageList, lay string, t0 time.Time) {
 	for _, ps := range strings.Split(pageList, ",") {
 		var pk int
-		fmt.Sscan(ps, &pk)
+		if _, err := fmt.Sscan(ps, &pk); err != nil {
+			panic(err)
+		}
 		pb := pk << 10
 		c.PageBytes = pb
 		var tot int64
@@ -211,13 +214,15 @@ func tables(c *Ctx, w *page.Workload, pageList, lay string, t0 time.Time) {
 			}
 			fmt.Printf("| %s | %.1f | %d | %.3f | %.0f | %.0f | %.1f | %.1f | %.1f | %.1f | %.1f | %.3f | %.3f | %.1f | %.1f | %.2f | %.2f |\n", name, bs, l.NPages, page.EdgeCut(c.G, l),
 				r.PagesP50, r.PagesP99, r.PagesMean, r.ReadAmp, r.MissPerQ[0], r.MissPerQ[1], r.MissPerQ[2], r.HitRate[1], rl.HitRate[0], ra.PagesMean, rt.PagesMean, in8, top8)
-			os.Stdout.Sync()
+			_ = os.Stdout.Sync()
 		}
 	}
 }
 
 func pageKiBOf(s string) int {
 	var k int
-	fmt.Sscan(strings.Split(s, ",")[0], &k)
+	if _, err := fmt.Sscan(strings.Split(s, ",")[0], &k); err != nil {
+		panic(err)
+	}
 	return k
 }

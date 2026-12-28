@@ -2,9 +2,9 @@ package fixtures
 
 import (
 	"testing"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/gpuer/tests/harness"
 
 	"github.com/stretchr/testify/require"
@@ -58,7 +58,7 @@ func NewPLELMWeightPool(t testing.TB, bh *harness.Raw, numLayers int) *PleLMWeig
 	for i := range gamma {
 		gamma[i] = 1.0 + 0.01*float32(i%7-3)
 	}
-	copy(pool[offPLENorm:offPLENorm+int64(len(gamma)*4)], unsafe.Slice((*byte)(unsafe.Pointer(&gamma[0])), len(gamma)*4))
+	copy(pool[offPLENorm:offPLENorm+int64(len(gamma)*4)], membytes.Of(gamma))
 
 	buf, err := bh.D.Alloc(total)
 	require.NoError(t, err)

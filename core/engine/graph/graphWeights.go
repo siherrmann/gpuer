@@ -153,7 +153,7 @@ func (p *WeightPacker) Materialize(drv backend.GPUDriver) (backend.DevicePtr, er
 	for off := int64(0); off < p.cursor; off += zeroChunk {
 		n := min(zeroChunk, p.cursor-off)
 		if err := drv.MemcpyH2D(pool.Offset(off, n), zeros[:n]); err != nil {
-			drv.Free(pool)
+			_ = drv.Free(pool)
 			return nil, fmt.Errorf("WeightPacker: zero pool: %w", err)
 		}
 	}
@@ -163,13 +163,13 @@ func (p *WeightPacker) Materialize(drv backend.GPUDriver) (backend.DevicePtr, er
 		}
 		if lz, ok := s.src.(LazyWeightSource); ok {
 			if err := lz.UploadTo(drv, pool.Offset(s.offset, s.bytes)); err != nil {
-				drv.Free(pool)
+				_ = drv.Free(pool)
 				return nil, fmt.Errorf("WeightPacker: upload to +%d: %w", s.offset, err)
 			}
 			continue
 		}
 		if err := drv.MemcpyD2D(pool, s.offset, s.src, 0, s.bytes); err != nil {
-			drv.Free(pool)
+			_ = drv.Free(pool)
 			return nil, fmt.Errorf("WeightPacker: copy %d bytes to +%d: %w", s.bytes, s.offset, err)
 		}
 	}

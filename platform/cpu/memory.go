@@ -36,7 +36,7 @@ func NewMemoryManager(driver *Driver) backend.MemoryManager {
 }
 
 func (m *CPUMemoryManager) MapFile(filePath string) (backend.DevicePtr, error) {
-	file, err := os.Open(filePath)
+	file, err := os.Open(filePath) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file %s: %w", filePath, err)
 	}

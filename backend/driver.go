@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"unsafe"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 const (
@@ -241,12 +244,12 @@ func AllocSlice[T any](driver GPUDriver, data []T) (DevicePtr, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
-	size := int64(len(data)) * int64(unsafe.Sizeof(data[0]))
+	size := int64(len(data)) * intconv.To[int64](unsafe.Sizeof(data[0]))
 	buf, err := driver.Alloc(size)
 	if err != nil {
 		return nil, err
 	}
-	byteSlice := unsafe.Slice((*byte)(unsafe.Pointer(&data[0])), size)
+	byteSlice := membytes.Of(data)[:size]
 	if err := driver.MemcpyH2D(buf, byteSlice); err != nil {
 		_ = driver.Free(buf)
 		return nil, err
@@ -260,7 +263,7 @@ func ReadSlice[T any](driver GPUDriver, buf DevicePtr, dst []T) error {
 	if len(dst) == 0 || buf == nil {
 		return nil
 	}
-	size := int64(len(dst)) * int64(unsafe.Sizeof(dst[0]))
-	byteSlice := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), size)
+	size := int64(len(dst)) * intconv.To[int64](unsafe.Sizeof(dst[0]))
+	byteSlice := membytes.Of(dst)[:size]
 	return driver.MemcpyD2H(byteSlice, buf)
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileGEMV.go: CompileProgram's GEMV/GEMM opcodes -- program.OP_Q_4_KGEMV,
@@ -42,9 +43,9 @@ func gemvM1Dispatch(driver backend.GPUDriver, opCode program.VMOpCode, quant pro
 		case program.QUANT_FP_32:
 			kernel, rowsPerTG = backend.KERNEL_GEMV_F32, 0
 		case program.QUANT_BF_16:
-			return backend.KERNEL_GEMV_BF16, [3]uint32{uint32(outDim), 1, 1}, [3]uint32{1024, 1, 1}, true
+			return backend.KERNEL_GEMV_BF16, [3]uint32{intconv.Wrap[uint32](outDim), 1, 1}, [3]uint32{1024, 1, 1}, true
 		case program.QUANT_FP_16:
-			return backend.KERNEL_GEMV_F16, [3]uint32{uint32(outDim), 1, 1}, [3]uint32{1024, 1, 1}, true
+			return backend.KERNEL_GEMV_F16, [3]uint32{intconv.Wrap[uint32](outDim), 1, 1}, [3]uint32{1024, 1, 1}, true
 		case program.QUANT_Q_8_0:
 			kernel, rowsPerTG = backend.KERNEL_GEMV_Q8_0, 8
 		case program.QUANT_Q_4_0:
@@ -64,13 +65,13 @@ func gemvM1Dispatch(driver backend.GPUDriver, opCode program.VMOpCode, quant pro
 		}
 	}
 	if rowsPerTG == 0 {
-		groups := uint32(driver.CoreCount())
+		groups := intconv.To[uint32](driver.CoreCount())
 		if groups == 0 {
 			groups = 16
 		}
 		return kernel, [3]uint32{groups, 1, 1}, [3]uint32{256, 1, 1}, true
 	}
-	return kernel, [3]uint32{(uint32(outDim) + rowsPerTG - 1) / rowsPerTG, 1, 1}, [3]uint32{64, 1, 1}, true
+	return kernel, [3]uint32{(intconv.Wrap[uint32](outDim) + rowsPerTG - 1) / rowsPerTG, 1, 1}, [3]uint32{64, 1, 1}, true
 }
 
 // compileQ4KGEMV lowers the OP_Q_4_KGEMV micro-op at i to its kernel commands
@@ -87,11 +88,11 @@ func compileQ4KGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 	consumed := j - i
 	groupSafe := true
 	{
-		inLo, inHi := int64(sharedIn), int64(sharedIn)+int64(op.DimM)
+		inLo, inHi := intconv.To[int64](sharedIn), intconv.To[int64](sharedIn)+int64(op.DimM)
 		type rng struct{ lo, hi int64 }
 		var outs []rng
 		for _, g := range grp {
-			lo, hi := int64(g.OutOffset), int64(g.OutOffset)+int64(g.DimN)
+			lo, hi := intconv.To[int64](g.OutOffset), intconv.To[int64](g.OutOffset)+int64(g.DimN)
 			if lo < inHi && inLo < hi {
 				groupSafe = false
 			}
@@ -107,7 +108,7 @@ func compileQ4KGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 	for gi, gop := range grp {
 		rowBytes := q4kRowStride(gop.DimM)
 		if gop.Flags == program.GEMV_PINNED_SPLIT_BIT {
-			cmds, err := q4kPinnedSplit(gop, i+gi, uint32(rowBytes), bufs, pool, !groupSafe || gi == len(grp)-1)
+			cmds, err := q4kPinnedSplit(gop, i+gi, intconv.To[uint32](rowBytes), bufs, pool, !groupSafe || gi == len(grp)-1)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -117,14 +118,14 @@ func compileQ4KGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 		if gop.Flags&program.GEMV_RESIDUAL_ADD_BIT != 0 {
 			planned = append(planned, plannedCmd{
 				kernel: backend.KERNEL_GEMV_RESIDUAL_Q4_K,
-				grid:   [3]uint32{uint32((gop.DimN + 3) / 4), 1, 1}, tg: [3]uint32{64, 1, 1},
+				grid:   [3]uint32{intconv.Wrap[uint32]((gop.DimN + 3) / 4), 1, 1}, tg: [3]uint32{64, 1, 1},
 				bufArgs: []backend.DevicePtr{
 					actF(bufs, gop.InAOffset, gop.DimM),
-					wByte(bufs, gop.InBOffset, uint32(gop.DimN)*uint32(rowBytes)),
+					wByte(bufs, gop.InBOffset, intconv.Wrap[uint32](gop.DimN)*intconv.To[uint32](rowBytes)),
 					actF(bufs, gop.OutOffset, gop.DimN),
 					actF(bufs, gop.IndexOffset, gop.DimN),
 				},
-				constOffsets: []int64{pool.add(uint32(gop.DimM)), pool.add(uint32(gop.DimN))},
+				constOffsets: []int64{pool.add(intconv.Wrap[uint32](gop.DimM)), pool.add(intconv.Wrap[uint32](gop.DimN))},
 				barrierAfter: !groupSafe || gi == len(grp)-1,
 			})
 			continue
@@ -134,13 +135,13 @@ func compileQ4KGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *c
 		}
 		planned = append(planned, plannedCmd{
 			kernel: backend.KERNEL_GEMV_Q4_K,
-			grid:   [3]uint32{uint32((gop.DimN + 3) / 4), 1, 1}, tg: [3]uint32{64, 1, 1},
+			grid:   [3]uint32{intconv.Wrap[uint32]((gop.DimN + 3) / 4), 1, 1}, tg: [3]uint32{64, 1, 1},
 			bufArgs: []backend.DevicePtr{
 				actF(bufs, gop.InAOffset, gop.DimM),
-				wByte(bufs, gop.InBOffset, uint32(gop.DimN)*uint32(rowBytes)),
+				wByte(bufs, gop.InBOffset, intconv.Wrap[uint32](gop.DimN)*intconv.To[uint32](rowBytes)),
 				actF(bufs, gop.OutOffset, gop.DimN),
 			},
-			constOffsets: []int64{pool.add(uint32(gop.DimM)), pool.add(uint32(gop.DimN))},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](gop.DimM)), pool.add(intconv.Wrap[uint32](gop.DimN))},
 			barrierAfter: !groupSafe || gi == len(grp)-1,
 		})
 	}
@@ -162,13 +163,13 @@ func q4kPinnedSplit(op program.VMMicroOp, i int, rowBytes uint32, bufs PlannedBu
 	cmd := func(w backend.DevicePtr, outOff uint64, rows int32) plannedCmd {
 		return plannedCmd{
 			kernel: backend.KERNEL_GEMV_Q4_K,
-			grid:   [3]uint32{uint32((rows + 3) / 4), 1, 1}, tg: [3]uint32{64, 1, 1},
+			grid:   [3]uint32{intconv.Wrap[uint32]((rows + 3) / 4), 1, 1}, tg: [3]uint32{64, 1, 1},
 			bufArgs: []backend.DevicePtr{
 				actF(bufs, op.InAOffset, op.DimM),
 				w,
 				actF(bufs, outOff, rows),
 			},
-			constOffsets: []int64{pool.add(uint32(op.DimM)), pool.add(uint32(rows))},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(intconv.Wrap[uint32](rows))},
 		}
 	}
 	var planned []plannedCmd
@@ -202,48 +203,48 @@ func compileQ6KDenseGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, po
 		case program.QUANT_FP_32:
 			kernel = backend.KERNEL_GEMV_F32
 			rowsPerTG = 0
-			wSize = uint32(op.DimM) * uint32(op.DimN) * 4
+			wSize = intconv.Wrap[uint32](op.DimM) * intconv.Wrap[uint32](op.DimN) * 4
 		case program.QUANT_BF_16:
 			kernel = backend.KERNEL_GEMV_BF16
 			rowsPerTG = 0
 			halfOneTGPerRow = true
-			wSize = uint32(op.DimM) * uint32(op.DimN) * 2
+			wSize = intconv.Wrap[uint32](op.DimM) * intconv.Wrap[uint32](op.DimN) * 2
 		case program.QUANT_FP_16:
 			kernel = backend.KERNEL_GEMV_F16
 			rowsPerTG = 0
 			halfOneTGPerRow = true
-			wSize = uint32(op.DimM) * uint32(op.DimN) * 2
+			wSize = intconv.Wrap[uint32](op.DimM) * intconv.Wrap[uint32](op.DimN) * 2
 		case program.QUANT_Q_8_0:
 			kernel = backend.KERNEL_GEMV_Q8_0
 			rowsPerTG = 8
-			wSize = uint32(op.DimN) * uint32((op.DimM+31)/32) * 34
+			wSize = intconv.Wrap[uint32](op.DimN) * intconv.Wrap[uint32]((op.DimM+31)/32) * 34
 		case program.QUANT_Q_4_0:
 			kernel = backend.KERNEL_GEMV_Q4_0
 			rowsPerTG = 8
-			wSize = uint32(op.DimN) * uint32((op.DimM+31)/32) * 18
+			wSize = intconv.Wrap[uint32](op.DimN) * intconv.Wrap[uint32]((op.DimM+31)/32) * 18
 		case program.QUANT_Q_4_1:
 			kernel = backend.KERNEL_GEMV_Q4_1
 			rowsPerTG = 8
-			wSize = uint32(op.DimN) * uint32((op.DimM+31)/32) * 20
+			wSize = intconv.Wrap[uint32](op.DimN) * intconv.Wrap[uint32]((op.DimM+31)/32) * 20
 		case program.QUANT_PQ_2_0:
 			kernel = backend.KERNEL_GEMV_PQ2_0
 			rowsPerTG = 8
-			wSize = uint32(op.DimN) * uint32((op.DimM+127)/128) * 34
+			wSize = intconv.Wrap[uint32](op.DimN) * intconv.Wrap[uint32]((op.DimM+127)/128) * 34
 		case program.QUANT_Q_5_K:
 			kernel = backend.KERNEL_GEMV_Q5_K
-			wSize = uint32(op.DimN) * uint32((op.DimM+255)/256) * 176
+			wSize = intconv.Wrap[uint32](op.DimN) * intconv.Wrap[uint32]((op.DimM+255)/256) * 176
 		default:
 			return nil, 0, fmt.Errorf("CompileProgram: OP_DENSE_GEMV at index %d: no ICB batched-decode GEMV kernel for weight quant %d (fp32/fp16/bf16/q8_0/q4_0/pq2_0/q5_K and Q4_K are wired)", i, op.Flags&0xFF)
 		}
 	} else {
-		wSize = uint32(op.DimN) * uint32(q6kRowStride(op.DimM))
+		wSize = intconv.Wrap[uint32](op.DimN) * intconv.To[uint32](q6kRowStride(op.DimM))
 	}
 	gridFor := func(outDim uint32) ([3]uint32, [3]uint32) {
 		if halfOneTGPerRow {
 			return [3]uint32{outDim, 1, 1}, [3]uint32{1024, 1, 1}
 		}
 		if rowsPerTG == 0 {
-			gemvGroups := uint32(driver.CoreCount())
+			gemvGroups := intconv.To[uint32](driver.CoreCount())
 			if gemvGroups == 0 {
 				gemvGroups = 16
 			}
@@ -252,7 +253,7 @@ func compileQ6KDenseGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, po
 		return [3]uint32{(outDim + rowsPerTG - 1) / rowsPerTG, 1, 1}, [3]uint32{64, 1, 1}
 	}
 	if !pinnedSplit {
-		gvGrid, gvTG := gridFor(uint32(op.DimN))
+		gvGrid, gvTG := gridFor(intconv.Wrap[uint32](op.DimN))
 		return []plannedCmd{{
 			kernel: kernel,
 			grid:   gvGrid, tg: gvTG,
@@ -261,7 +262,7 @@ func compileQ6KDenseGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, po
 				wByte(bufs, op.InBOffset, wSize),
 				actF(bufs, op.OutOffset, op.DimN),
 			},
-			constOffsets: []int64{pool.add(uint32(op.DimM)), pool.add(uint32(op.DimN))},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(intconv.Wrap[uint32](op.DimN))},
 			barrierAfter: true,
 		}}, 1, nil
 	}
@@ -291,7 +292,7 @@ func compileQ6KDenseGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, po
 				pinnedByte(bufs, op.AuxOffset, uint32(pinnedRows)*rowBytes),
 				actF(bufs, op.OutOffset, pinnedRows),
 			},
-			constOffsets: []int64{pool.add(uint32(op.DimM)), pool.add(uint32(pinnedRows))},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(uint32(pinnedRows))},
 			barrierAfter: pinnedRows >= op.DimN,
 		})
 	}
@@ -305,7 +306,7 @@ func compileQ6KDenseGEMV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, po
 				wByte(bufs, op.InBOffset+uint64(pinnedRows)*uint64(rowBytes), uint32(coldRows)*rowBytes),
 				actF(bufs, op.OutOffset+uint64(pinnedRows), coldRows),
 			},
-			constOffsets: []int64{pool.add(uint32(op.DimM)), pool.add(uint32(coldRows))},
+			constOffsets: []int64{pool.add(intconv.Wrap[uint32](op.DimM)), pool.add(uint32(coldRows))},
 			barrierAfter: true,
 		})
 	}
@@ -335,34 +336,34 @@ func compileGEMM(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 	switch {
 	case program.VMOpCode(op.OpCode) == program.OP_Q_4_KGEMM:
 		quantType = 2
-		wSize = uint32(outDim) * uint32(q4kRowStride(inDim))
+		wSize = intconv.Wrap[uint32](outDim) * intconv.To[uint32](q4kRowStride(inDim))
 	case program.VMOpCode(op.OpCode) == program.OP_Q_6_KGEMM:
 		quantType = 14
-		wSize = uint32(outDim) * uint32(q6kRowStride(inDim))
+		wSize = intconv.Wrap[uint32](outDim) * intconv.To[uint32](q6kRowStride(inDim))
 	case denseGEMMq8:
 		quantType = 3
-		wSize = uint32(outDim) * uint32((inDim+31)/32) * 34
+		wSize = intconv.Wrap[uint32](outDim) * intconv.Wrap[uint32]((inDim+31)/32) * 34
 	case denseGEMMbf16:
 		quantType = 5
-		wSize = uint32(outDim) * uint32(inDim) * 2
+		wSize = intconv.Wrap[uint32](outDim) * intconv.Wrap[uint32](inDim) * 2
 	case denseGEMMfp16:
 		quantType = 1
-		wSize = uint32(outDim) * uint32(inDim) * 2
+		wSize = intconv.Wrap[uint32](outDim) * intconv.Wrap[uint32](inDim) * 2
 	case denseGEMMq40:
 		quantType = 7
-		wSize = uint32(outDim) * uint32((inDim+31)/32) * 18
+		wSize = intconv.Wrap[uint32](outDim) * intconv.Wrap[uint32]((inDim+31)/32) * 18
 	case denseGEMMq41:
 		quantType = 9
-		wSize = uint32(outDim) * uint32((inDim+31)/32) * 20
+		wSize = intconv.Wrap[uint32](outDim) * intconv.Wrap[uint32]((inDim+31)/32) * 20
 	case denseGEMMq5k:
 		quantType = 13
-		wSize = uint32(outDim) * uint32((inDim+255)/256) * 176
+		wSize = intconv.Wrap[uint32](outDim) * intconv.Wrap[uint32]((inDim+255)/256) * 176
 	case denseGEMMpq2:
 		quantType = 8
-		wSize = uint32(outDim) * uint32((inDim+127)/128) * 34
+		wSize = intconv.Wrap[uint32](outDim) * intconv.Wrap[uint32]((inDim+127)/128) * 34
 	default:
 		quantType = 0
-		wSize = uint32(outDim) * uint32(inDim) * 4
+		wSize = intconv.Wrap[uint32](outDim) * intconv.Wrap[uint32](inDim) * 4
 	}
 
 	bInActPool := op.Flags&program.GEMM_B_IN_ACT_POOL_BIT != 0
@@ -381,10 +382,10 @@ func compileGEMM(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 	}
 	bOperand := func() backend.DevicePtr {
 		if bInLoRA {
-			return loraF(bufs, op.InBOffset, int32(wSize/4))
+			return loraF(bufs, op.InBOffset, intconv.Wrap[int32](wSize/4))
 		}
 		if bInActPool {
-			return actF(bufs, op.InBOffset, int32(wSize/4))
+			return actF(bufs, op.InBOffset, intconv.Wrap[int32](wSize/4))
 		}
 		return wByte(bufs, op.InBOffset, wSize)
 	}
@@ -398,7 +399,7 @@ func compileGEMM(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 					bOperand(),
 					actF(bufs, op.OutOffset, outDim),
 				},
-				constOffsets: []int64{pool.add(uint32(inDim)), pool.add(uint32(outDim))},
+				constOffsets: []int64{pool.add(intconv.Wrap[uint32](inDim)), pool.add(intconv.Wrap[uint32](outDim))},
 				barrierAfter: true,
 			}}, 1, nil
 		}
@@ -429,11 +430,11 @@ func compileGEMM(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 		}
 		var gemvGrid, gemvTG [3]uint32
 		if gemvRows > 0 {
-			gemvGrid = [3]uint32{(uint32(outDim) + gemvRows - 1) / gemvRows, 1, 1}
+			gemvGrid = [3]uint32{(intconv.Wrap[uint32](outDim) + gemvRows - 1) / gemvRows, 1, 1}
 			gemvTG = [3]uint32{64, 1, 1}
 		} else if h, ok := driver.(interface{ DenseGEMVRowBlocks() bool }); ok && h.DenseGEMVRowBlocks() {
 			// ROCm row-block shape (see DenseGEMVRowBlocks): enough blocks to cover every output row.
-			rows := uint32(outDim)
+			rows := intconv.Wrap[uint32](outDim)
 			if rows >= 2048 {
 				rows = (rows + 7) / 8
 			}
@@ -442,7 +443,7 @@ func compileGEMM(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 			// One simdgroup (warp) per output row: the dense kernels stride the rows over every simdgroup of the grid,
 			// and one threadgroup per core left a 1024-row projection to a few hundred of them, half the speed
 			// (BenchmarkMathEngine_QuantizedMatMulMidBatch, the eager launch of the same kernels).
-			gemvGrid, gemvTG = [3]uint32{(uint32(outDim) + 7) / 8, 1, 1}, [3]uint32{256, 1, 1}
+			gemvGrid, gemvTG = [3]uint32{(intconv.Wrap[uint32](outDim) + 7) / 8, 1, 1}, [3]uint32{256, 1, 1}
 		}
 		return []plannedCmd{{
 			kernel: gemvKernel,
@@ -452,17 +453,17 @@ func compileGEMM(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 				bOperand(),
 				actF(bufs, op.OutOffset, outDim*batchM),
 			},
-			constOffsets: []int64{pool.add(uint32(batchM)), pool.add(uint32(inDim)), pool.add(uint32(outDim))},
+			constOffsets: []int64{pool.add(uint32(batchM)), pool.add(intconv.Wrap[uint32](inDim)), pool.add(intconv.Wrap[uint32](outDim))},
 			barrierAfter: true,
 		}}, 1, nil
 	}
 
-	gridN := (uint32(outDim) + 63) / 64
+	gridN := (intconv.Wrap[uint32](outDim) + 63) / 64
 	rowsPerBlock := uint32(64)
 	if h, ok := driver.(interface{ GEMMRowsPerBlock() int }); ok && h.GEMMRowsPerBlock() > 0 {
-		rowsPerBlock = uint32(h.GEMMRowsPerBlock())
+		rowsPerBlock = intconv.To[uint32](h.GEMMRowsPerBlock())
 	}
-	gridM := (uint32(batchM) + rowsPerBlock - 1) / rowsPerBlock
+	gridM := (intconv.Wrap[uint32](batchM) + rowsPerBlock - 1) / rowsPerBlock
 	if gridN == 0 {
 		gridN = 1
 	}
@@ -477,7 +478,7 @@ func compileGEMM(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 			bOperand(),
 			actF(bufs, op.OutOffset, outDim*batchM),
 		},
-		constOffsets: []int64{pool.add(uint32(batchM)), pool.add(uint32(inDim)), pool.add(uint32(outDim)), pool.add(quantType)},
+		constOffsets: []int64{pool.add(intconv.Wrap[uint32](batchM)), pool.add(intconv.Wrap[uint32](inDim)), pool.add(intconv.Wrap[uint32](outDim)), pool.add(quantType)},
 		barrierAfter: true,
 	}}, 1, nil
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // compileRecurrent.go: CompileProgram's Gated DeltaNet / recurrent-attention
@@ -20,14 +21,14 @@ func deltaStateF(bufs PlannedBuffers, floatOffset uint64, count int64) backend.D
 	if bufs.DeltaNetState == nil {
 		return nil
 	}
-	return bufs.DeltaNetState.Offset(int64(floatOffset)*4, count*4)
+	return bufs.DeltaNetState.Offset(intconv.To[int64](floatOffset)*4, count*4)
 }
 
 func deltaHistF(buf backend.DevicePtr, floatOffset uint64, count int64) backend.DevicePtr {
 	if buf == nil {
 		return nil
 	}
-	return buf.Offset(int64(floatOffset)*4, count*4)
+	return buf.Offset(intconv.To[int64](floatOffset)*4, count*4)
 }
 
 // causalConv1DMaxKernel is the widest conv kernel causal_conv1d_update_history_kernel takes: it shifts the history
@@ -38,9 +39,9 @@ const causalConv1DMaxKernel = 16
 // and reports how many micro-ops it consumed.
 func compileCausalConv1DSiLU(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	numRows := uint32(op.DimM)
-	convDim := uint32(op.DimN)
-	convKernel := uint32(op.DimK)
+	numRows := intconv.Wrap[uint32](op.DimM)
+	convDim := intconv.Wrap[uint32](op.DimN)
+	convKernel := intconv.Wrap[uint32](op.DimK)
 	if convKernel == 0 || convKernel > causalConv1DMaxKernel {
 		return nil, 0, fmt.Errorf("CompileProgram: OP_CAUSAL_CONV_1_D_SI_LU at index %d needs a conv kernel size in (0, %d], got %d", i, causalConv1DMaxKernel, convKernel)
 	}
@@ -54,7 +55,7 @@ func compileCausalConv1DSiLU(ops []program.VMMicroOp, i int, bufs PlannedBuffers
 	historyBuf := deltaHistF(bufs.DeltaNetConvHistory, op.AuxOffset, historyElems)
 
 	const convTG = 256
-	groups := (uint32(totalElems) + convTG - 1) / convTG
+	groups := (intconv.To[uint32](totalElems) + convTG - 1) / convTG
 	if groups == 0 {
 		groups = 1
 	}
@@ -62,10 +63,10 @@ func compileCausalConv1DSiLU(ops []program.VMMicroOp, i int, bufs PlannedBuffers
 		kernel: backend.KERNEL_CAUSAL_CONV1D_SILU,
 		grid:   [3]uint32{groups, 1, 1}, tg: [3]uint32{convTG, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(totalElems)),
+			actF(bufs, op.InAOffset, intconv.To[int32](totalElems)),
 			wByte(bufs, op.InBOffset, convDim*convKernel*4),
 			historyBuf,
-			actF(bufs, op.OutOffset, int32(totalElems)),
+			actF(bufs, op.OutOffset, intconv.To[int32](totalElems)),
 			bufs.SeqPos,
 		},
 		constOffsets: []int64{
@@ -74,7 +75,7 @@ func compileCausalConv1DSiLU(ops []program.VMMicroOp, i int, bufs PlannedBuffers
 		barrierAfter: true,
 	}
 	totalBC := int64(batchB) * int64(convDim)
-	updGroups := (uint32(totalBC) + convTG - 1) / convTG
+	updGroups := (intconv.To[uint32](totalBC) + convTG - 1) / convTG
 	if updGroups == 0 {
 		updGroups = 1
 	}
@@ -82,7 +83,7 @@ func compileCausalConv1DSiLU(ops []program.VMMicroOp, i int, bufs PlannedBuffers
 		kernel: backend.KERNEL_CAUSAL_CONV1D_UPDATE_HISTORY,
 		grid:   [3]uint32{updGroups, 1, 1}, tg: [3]uint32{convTG, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(totalElems)),
+			actF(bufs, op.InAOffset, intconv.To[int32](totalElems)),
 			historyBuf,
 		},
 		constOffsets: []int64{
@@ -102,9 +103,9 @@ const gatedDeltaRuleMaxHeadDim = 512
 // and reports how many micro-ops it consumed.
 func compileGatedDeltaRule(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	numVHeads := uint32(op.DimM)
-	numKHeads := uint32(op.DimN)
-	headDim := uint32(op.DimK)
+	numVHeads := intconv.Wrap[uint32](op.DimM)
+	numKHeads := intconv.Wrap[uint32](op.DimN)
+	headDim := intconv.Wrap[uint32](op.DimK)
 	rowsPerSeq := uint32(op.ScalarParam1)
 	batchB := uint32(op.ScalarParam3)
 	if batchB == 0 {
@@ -120,11 +121,11 @@ func compileGatedDeltaRule(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 	scalarElems := int64(numRows) * int64(numVHeads)
 	base := op.InAOffset
 	qOff := base
-	kOff := qOff + uint64(qElems)
-	vOff := kOff + uint64(qElems)
-	betaRawOff := vOff + uint64(vElems)
-	alphaRawOff := betaRawOff + uint64(scalarElems)
-	zOff := alphaRawOff + uint64(scalarElems)
+	kOff := qOff + intconv.To[uint64](qElems)
+	vOff := kOff + intconv.To[uint64](qElems)
+	betaRawOff := vOff + intconv.To[uint64](vElems)
+	alphaRawOff := betaRawOff + intconv.To[uint64](scalarElems)
+	zOff := alphaRawOff + intconv.To[uint64](scalarElems)
 
 	ssmAByteOff := op.InBOffset
 	dtBiasByteOff := ssmAByteOff + uint64(numVHeads)*4
@@ -136,14 +137,14 @@ func compileGatedDeltaRule(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 		grid:   [3]uint32{batchB * numVHeads, 1, 1}, tg: [3]uint32{headDim, 1, 1},
 		bufArgs: []backend.DevicePtr{
 			deltaStateF(bufs, op.AuxOffset, stateElems),
-			actF(bufs, qOff, int32(qElems)),
-			actF(bufs, kOff, int32(qElems)),
-			actF(bufs, vOff, int32(vElems)),
-			actF(bufs, betaRawOff, int32(scalarElems)),
-			actF(bufs, alphaRawOff, int32(scalarElems)),
-			actF(bufs, zOff, int32(vElems)),
+			actF(bufs, qOff, intconv.To[int32](qElems)),
+			actF(bufs, kOff, intconv.To[int32](qElems)),
+			actF(bufs, vOff, intconv.To[int32](vElems)),
+			actF(bufs, betaRawOff, intconv.To[int32](scalarElems)),
+			actF(bufs, alphaRawOff, intconv.To[int32](scalarElems)),
+			actF(bufs, zOff, intconv.To[int32](vElems)),
 			wByte(bufs, normWeightByteOff, headDim*4),
-			actF(bufs, op.OutOffset, int32(vElems)),
+			actF(bufs, op.OutOffset, intconv.To[int32](vElems)),
 		},
 		constOffsets: []int64{
 			pool.add(rowsPerSeq), pool.add(numVHeads), pool.add(numKHeads), pool.add(headDim), pool.add(op.ScalarParam2), pool.add(batchB),
@@ -162,13 +163,13 @@ func compileGatedDeltaRule(ops []program.VMMicroOp, i int, bufs PlannedBuffers, 
 // and reports how many micro-ops it consumed.
 func compileDeinterleaveHalves(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	seqLen := uint32(op.DimM)
-	numHeads := uint32(op.DimN)
-	headDim := uint32(op.DimK)
+	seqLen := intconv.Wrap[uint32](op.DimM)
+	numHeads := intconv.Wrap[uint32](op.DimN)
+	headDim := intconv.Wrap[uint32](op.DimK)
 	totalOut := int64(seqLen) * int64(numHeads) * int64(headDim)
 
 	const dTG = 256
-	groups := (uint32(totalOut) + dTG - 1) / dTG
+	groups := (intconv.To[uint32](totalOut) + dTG - 1) / dTG
 	if groups == 0 {
 		groups = 1
 	}
@@ -176,9 +177,9 @@ func compileDeinterleaveHalves(ops []program.VMMicroOp, i int, bufs PlannedBuffe
 		kernel: backend.KERNEL_DEINTERLEAVE_HALVES,
 		grid:   [3]uint32{groups, 1, 1}, tg: [3]uint32{dTG, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(totalOut*2)),
-			actF(bufs, op.OutOffset, int32(totalOut)),
-			actF(bufs, op.AuxOffset, int32(totalOut)),
+			actF(bufs, op.InAOffset, intconv.To[int32](totalOut*2)),
+			actF(bufs, op.OutOffset, intconv.To[int32](totalOut)),
+			actF(bufs, op.AuxOffset, intconv.To[int32](totalOut)),
 		},
 		constOffsets: []int64{
 			pool.add(seqLen), pool.add(numHeads), pool.add(headDim),
@@ -191,14 +192,14 @@ func compileDeinterleaveHalves(ops []program.VMMicroOp, i int, bufs PlannedBuffe
 // and reports how many micro-ops it consumed.
 func compileDeinterleaveQKV(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, driver backend.GPUDriver) ([]plannedCmd, int, error) {
 	op := ops[i]
-	rows := uint32(op.DimM)
-	keyDim := uint32(op.DimN)
-	valueDim := uint32(op.DimK)
+	rows := intconv.Wrap[uint32](op.DimM)
+	keyDim := intconv.Wrap[uint32](op.DimN)
+	valueDim := intconv.Wrap[uint32](op.DimK)
 	convDim := 2*keyDim + valueDim
 	totalIn := int64(rows) * int64(convDim)
 
 	const dqTG = 256
-	groups := (uint32(totalIn) + dqTG - 1) / dqTG
+	groups := (intconv.To[uint32](totalIn) + dqTG - 1) / dqTG
 	if groups == 0 {
 		groups = 1
 	}
@@ -206,8 +207,8 @@ func compileDeinterleaveQKV(ops []program.VMMicroOp, i int, bufs PlannedBuffers,
 		kernel: backend.KERNEL_DEINTERLEAVE_QKV,
 		grid:   [3]uint32{groups, 1, 1}, tg: [3]uint32{dqTG, 1, 1},
 		bufArgs: []backend.DevicePtr{
-			actF(bufs, op.InAOffset, int32(totalIn)),
-			actF(bufs, op.OutOffset, int32(totalIn)),
+			actF(bufs, op.InAOffset, intconv.To[int32](totalIn)),
+			actF(bufs, op.OutOffset, intconv.To[int32](totalIn)),
 		},
 		constOffsets: []int64{
 			pool.add(rows), pool.add(keyDim), pool.add(valueDim),

@@ -10,6 +10,8 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/compile"
 	"github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 const (
@@ -510,12 +512,12 @@ func regionKey(ops []graphOp) string {
 	h := fnv1a(14695981039346656037)
 	for _, o := range ops {
 		if o.prog != nil {
-			h = h.addU64(uint64(uintptr(unsafe.Pointer(o.prog)))).addU32(uint32(o.prog.Len()))
+			h = h.addU64(uint64(uintptr(unsafe.Pointer(o.prog)))).addU32(intconv.To[uint32](o.prog.Len())) // #nosec G103 -- the address only identifies the program
 			continue
 		}
 		h = h.addU32(o.op.OpCode).addU64(o.op.InAOffset).addU64(o.op.InBOffset).
 			addU64(o.op.OutOffset).addU64(o.op.AuxOffset).addU64(o.op.IndexOffset).
-			addU32(uint32(o.op.DimM)).addU32(uint32(o.op.DimN)).addU32(uint32(o.op.DimK)).
+			addU32(intconv.Wrap[uint32](o.op.DimM)).addU32(intconv.Wrap[uint32](o.op.DimN)).addU32(intconv.Wrap[uint32](o.op.DimK)).
 			addU32(o.op.Flags).
 			addU32(math.Float32bits(o.op.ScalarParam1)).addU32(math.Float32bits(o.op.ScalarParam2)).
 			addU32(math.Float32bits(o.op.ScalarParam3)).addU32(math.Float32bits(o.op.ScalarParam4))
@@ -598,12 +600,12 @@ func (g *Graph) Materialize(drv backend.GPUDriver, extra compile.PlannedBuffers)
 	bytes := int64(g.Plan.TotalFloats()) * 4
 	pool, err := drv.Alloc(bytes)
 	if err != nil {
-		drv.Free(weights)
+		_ = drv.Free(weights)
 		return &OpError{Stage: STAGE_PLAN, Err: fmt.Errorf("activation pool (%d bytes): %w", bytes, err)}
 	}
 	if err := drv.MemcpyH2D(pool, make([]byte, bytes)); err != nil {
-		drv.Free(pool)
-		drv.Free(weights)
+		_ = drv.Free(pool)
+		_ = drv.Free(weights)
 		return &OpError{Stage: STAGE_PLAN, Err: fmt.Errorf("zero activation pool: %w", err)}
 	}
 	g.pool, g.packed = pool, weights
@@ -620,7 +622,7 @@ func (g *Graph) Stage(drv backend.GPUDriver, h TensorID, data []float32) error {
 	if len(data) == 0 {
 		return nil
 	}
-	dst := g.pool.Offset(int64(g.Plan.Offset(h))*4, int64(len(data))*4)
+	dst := g.pool.Offset(intconv.To[int64](g.Plan.Offset(h))*4, int64(len(data))*4)
 	return drv.MemcpyH2D(dst, float32Bytes(data))
 }
 
@@ -629,7 +631,7 @@ func (g *Graph) StageDevice(drv backend.GPUDriver, h TensorID, src backend.Devic
 	if g.pool == nil {
 		return fmt.Errorf("graph: StageDevice before Materialize")
 	}
-	return drv.MemcpyD2D(g.pool, int64(g.Plan.Offset(h))*4, src, 0, int64(floats)*4)
+	return drv.MemcpyD2D(g.pool, intconv.To[int64](g.Plan.Offset(h))*4, src, 0, int64(floats)*4)
 }
 
 // View is the device pointer of a planned tensor, nil before Materialize.
@@ -637,18 +639,18 @@ func (g *Graph) View(h TensorID, floats int) backend.DevicePtr {
 	if g.pool == nil {
 		return nil
 	}
-	return g.pool.Offset(int64(g.Plan.Offset(h))*4, int64(floats)*4)
+	return g.pool.Offset(intconv.To[int64](g.Plan.Offset(h))*4, int64(floats)*4)
 }
 
 // ReleasePools closes the graph and frees the pools Materialize allocated.
 func (g *Graph) ReleasePools(drv backend.GPUDriver) {
 	_ = g.Close()
 	if g.pool != nil {
-		drv.Free(g.pool)
+		_ = drv.Free(g.pool)
 		g.pool = nil
 	}
 	if g.packed != nil {
-		drv.Free(g.packed)
+		_ = drv.Free(g.packed)
 		g.packed = nil
 	}
 }
@@ -657,5 +659,5 @@ func float32Bytes(v []float32) []byte {
 	if len(v) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), len(v)*4)
+	return membytes.Of(v)
 }

@@ -1,6 +1,10 @@
 package program
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/siherrmann/gpuer/core/intconv"
+)
 
 // Ops of models with parallel residual streams that one learned weight per stream reads and writes, a delta-product
 // recurrence and attention over single selected tokens (Mistral 5 Nano). Next to a layer with token selection the KV
@@ -99,8 +103,8 @@ func (b *ProgramBuilder) ClampedSquareReLU(offset uint64, rows, cols int, bound 
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode:       uint32(OP_CLAMPED_SQUARE_RELU),
 		OutOffset:    offset,
-		DimM:         int32(rows),
-		DimN:         int32(cols),
+		DimM:         intconv.To[int32](rows),
+		DimN:         intconv.To[int32](cols),
 		ScalarParam1: bound,
 	})
 	return b
@@ -118,9 +122,9 @@ func (b *ProgramBuilder) StreamRead(streamsOffset, weightOffset, normOffset, out
 		InBOffset:    weightOffset,
 		AuxOffset:    normOffset,
 		OutOffset:    outOffset,
-		DimM:         int32(rows),
-		DimN:         int32(streams),
-		DimK:         int32(hidden),
+		DimM:         intconv.To[int32](rows),
+		DimN:         intconv.To[int32](streams),
+		DimK:         intconv.To[int32](hidden),
 		ScalarParam1: eps,
 	})
 	return b
@@ -138,9 +142,9 @@ func (b *ProgramBuilder) StreamWrite(blockOutOffset, mixOffset, weightOffset, st
 		InBOffset: mixOffset,
 		AuxOffset: weightOffset,
 		OutOffset: streamsOffset,
-		DimM:      int32(rows),
+		DimM:      intconv.To[int32](rows),
 		DimN:      int32(streams),
-		DimK:      int32(hidden),
+		DimK:      intconv.To[int32](hidden),
 	})
 	return b
 }
@@ -158,12 +162,12 @@ func (b *ProgramBuilder) DeltaProduct(outOffset uint64, seqs, rowsPerSeq int, d 
 		AuxOffset:    d.DecayBias,
 		IndexOffset:  d.DecayScale,
 		OutOffset:    outOffset,
-		DimM:         int32(seqs),
-		DimN:         int32(rowsPerSeq),
-		DimK:         int32(d.Heads),
+		DimM:         intconv.To[int32](seqs),
+		DimN:         intconv.To[int32](rowsPerSeq),
+		DimK:         intconv.To[int32](d.Heads),
 		ScalarParam1: d.DecayMin,
 		ScalarParam2: d.Eps,
-		Pad:          [8]uint32{uint32(d.Updates), lo32(d.State), hi32(d.State), lo32(d.Norm), hi32(d.Norm)},
+		Pad:          [8]uint32{intconv.To[uint32](d.Updates), lo32(d.State), hi32(d.State), lo32(d.Norm), hi32(d.Norm)},
 	})
 	return b
 }
@@ -182,10 +186,10 @@ func (b *ProgramBuilder) TokenSelect(queryOffset, headWeightOffset, indexKOffset
 		AuxOffset:   indexKOffset,
 		IndexOffset: scoresOffset,
 		OutOffset:   maskOffset,
-		DimM:        int32(rows),
+		DimM:        intconv.To[int32](rows),
 		DimN:        int32(heads),
-		DimK:        int32(keyDim),
-		Pad:         [8]uint32{uint32(topTokens), uint32(slots)},
+		DimK:        intconv.To[int32](keyDim),
+		Pad:         [8]uint32{intconv.To[uint32](topTokens), intconv.To[uint32](slots)},
 	})
 	return b
 }
@@ -205,11 +209,11 @@ func (b *ProgramBuilder) FlashAttentionMasked(qOffset, kCacheOffset, vCacheOffse
 		InBOffset:    vCacheOffset,
 		IndexOffset:  maskOffset,
 		OutOffset:    attnOutOffset,
-		DimM:         int32(rows),
-		DimN:         int32(nHeads),
+		DimM:         intconv.To[int32](rows),
+		DimN:         intconv.To[int32](nHeads),
 		DimK:         int32(headDim),
 		ScalarParam1: scale,
-		Pad:          [8]uint32{uint32(nKVHeads), uint32(slots)},
+		Pad:          [8]uint32{intconv.To[uint32](nKVHeads), intconv.To[uint32](slots)},
 	})
 	return b
 }

@@ -66,6 +66,6 @@ func (cudaBLAS) GemmEx16(handle uintptr, a, w, c uintptr, m, n, k int, out32 boo
 		ct = r32f
 	}
 	return int(gpubase.CallC(cuda.CublasGemmExAddr, handle, opT, opN, uintptr(n), uintptr(m), uintptr(k),
-		uintptr(unsafe.Pointer(&gemmOne)), w, r16f, uintptr(k), a, r16f, uintptr(k),
-		uintptr(unsafe.Pointer(&gemmZero)), c, ct, uintptr(n), compute32f, algoDefault))
+		uintptr(unsafe.Pointer(&gemmOne)), w, r16f, uintptr(k), a, r16f, uintptr(k), // #nosec G103 -- the library reads the scalar through its address
+		uintptr(unsafe.Pointer(&gemmZero)), c, ct, uintptr(n), compute32f, algoDefault)) // #nosec G103 -- the library reads the scalar through its address
 }
