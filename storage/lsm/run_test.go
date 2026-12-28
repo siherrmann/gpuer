@@ -108,6 +108,14 @@ func TestRunWriter_flush(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, memOpen(t, fsys, "/r").Blocks())
 	})
+
+	t.Run("an earlier error stops it", func(t *testing.T) {
+		f, err := NewMemFS().Create("/r")
+		require.NoError(t, err)
+		w := NewRunWriter(f, 64)
+		w.err = ErrCorrupt
+		require.ErrorIs(t, w.flush(), ErrCorrupt)
+	})
 }
 
 func TestAppendCRC(t *testing.T) {

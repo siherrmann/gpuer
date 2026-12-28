@@ -445,6 +445,20 @@ func TestMathEngine_EmbeddingLookup(t *testing.T) {
 		}
 
 	})
+
+	t.Run("Q4_1Row", func(t *testing.T) {
+		d, eng, ctx := newTestEngine(t)
+		raw := make([]byte, 40)
+		raw[21], raw[23], raw[24] = 0x38, 0x3c, 0x21 // row 1: scale 0.5, minimum 1, weights 1 and 2 in the first byte
+		want := make([]float32, 32)
+		for i := range want {
+			want[i] = 2
+		}
+		want[0], want[16] = 3, 4
+		dOut := devZeros(t, d, 32)
+		require.NoError(t, eng.EmbeddingLookup(ctx, devBytes(t, d, raw), dOut, 1, 32, backend.QUANT_Q_4_1, 2))
+		assertClose(t, want, readF32(t, d, dOut, 32), 1e-6)
+	})
 }
 
 func TestMathEngine_BatchEmbeddingLookup(t *testing.T) {
@@ -468,6 +482,20 @@ func TestMathEngine_BatchEmbeddingLookup(t *testing.T) {
 			assert.NoError(t, eng.BatchEmbeddingLookup(ctx, dTable, dOut, dIDs, 0, embDim, backend.QUANT_FP_32, 1.0))
 		})
 
+	})
+
+	t.Run("Q4_1Row", func(t *testing.T) {
+		d, eng, ctx := newTestEngine(t)
+		raw := make([]byte, 40)
+		raw[21], raw[23], raw[24] = 0x38, 0x3c, 0x21 // row 1: scale 0.5, minimum 1, weights 1 and 2 in the first byte
+		want := make([]float32, 32)
+		for i := range want {
+			want[i] = 2
+		}
+		want[0], want[16] = 3, 4
+		dOut := devZeros(t, d, 32)
+		require.NoError(t, eng.BatchEmbeddingLookup(ctx, devBytes(t, d, raw), dOut, devBytes(t, d, testInt32ToBytes([]int32{1})), 1, 32, backend.QUANT_Q_4_1, 2))
+		assertClose(t, want, readF32(t, d, dOut, 32), 1e-6)
 	})
 }
 

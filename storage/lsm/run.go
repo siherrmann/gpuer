@@ -100,6 +100,9 @@ func (w *RunWriter) Add(key, val []byte) error {
 }
 
 func (w *RunWriter) flush() error {
+	if w.err != nil {
+		return w.err
+	}
 	if w.blkN == 0 {
 		return nil
 	}

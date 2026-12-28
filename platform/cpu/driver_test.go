@@ -498,6 +498,12 @@ func TestDriver_CoreCount(t *testing.T) {
 	})
 }
 
+func TestDriver_StreamKernels(t *testing.T) {
+	t.Run("the kernels are always there", func(t *testing.T) {
+		assert.True(t, NewDriver().StreamKernels())
+	})
+}
+
 func TestDriver_Close(t *testing.T) {
 	t.Run("returns no error", func(t *testing.T) {
 		assert.NoError(t, NewDriver().Close())

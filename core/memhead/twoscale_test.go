@@ -90,6 +90,11 @@ func TestNew(t *testing.T) {
 		_, err := New(h.drv, noOpsEngine{h.eng}, Config{Dim: testDim, Vocab: testVocab})
 		assert.ErrorContains(t, err, "no memory-head ops")
 	})
+
+	t.Run("rounds the key tile up to whole blocks of 256", func(t *testing.T) {
+		h, _ := written(t, 40, Config{Dp: 32, KeyTile: 300})
+		assert.Equal(t, 512, h.cfg.KeyTile)
+	})
 }
 
 // noOpsEngine hides the memory-head ops of an engine, so New's own check can be

@@ -11,7 +11,6 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 )
 
-
 // noCopyAllocator is the optional driver capability that wraps caller-owned,
 // page-aligned host memory as a device buffer with no copy (Apple unified
 // memory). Detected by type assertion so non-Metal backends need no stub.

@@ -48,6 +48,7 @@ func (d *allocatingDriver) AllocPinned(size int64) ([]byte, backend.DevicePtr, e
 	return make([]byte, size), nil, nil
 }
 func (d *allocatingDriver) FreePinned([]byte) error { d.freed++; return nil }
+func (d *allocatingDriver) PinnedBytes() int64      { return 0 }
 
 func TestAllocHostBuffer(t *testing.T) {
 	plain := cpu.NewDriver()

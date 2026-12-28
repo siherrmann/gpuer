@@ -17,12 +17,16 @@ import (
 // All of this is UNTESTED ON HARDWARE (the development machine has neither an NVIDIA GPU nor nvcc).
 type moduleCaps struct {
 	pleGV bool
+	// streams: shaders/streams.cu is in the module.
+	streams bool
 	// attn: shaders/attention.cu is in the module (batched flash decode + KV store, hence tree verification,
 	// padding-row skip and the wide rope batch grid).
 	attn bool
 	// wmma: the module was built for sm_80+ and carries the nvcuda::wmma kernel set (256-row gemm_mma, packed fp16 GEMM,
 	// conv2d, PLE projection, batched-prefill flash attention, windowed attention, expert GEMM).
 	wmma bool
+	// moe: shaders/moe.cu is in the module with the expert kernels of every weight format.
+	moe bool
 }
 
 // SetModuleKernels records which kernels the loaded PTX provides.
@@ -48,13 +52,15 @@ func hasEntry(ptx []byte, name string) bool {
 
 func capsFromPTX(ptx []byte) moduleCaps {
 	c := moduleCaps{
-		pleGV: hasEntry(ptx, "ple_proj_gemv_icb_kernel"),
-		attn:  hasEntry(ptx, backend.KERNEL_FLASH_DECODE_PARTIAL) && hasEntry(ptx, backend.KERNEL_KV_TREE_COMPACT),
+		pleGV:   hasEntry(ptx, "ple_proj_gemv_icb_kernel"),
+		streams: hasEntry(ptx, backend.KERNEL_STREAM_READ),
+		attn:    hasEntry(ptx, backend.KERNEL_FLASH_DECODE_PARTIAL) && hasEntry(ptx, backend.KERNEL_KV_TREE_COMPACT),
+		moe:     hasEntry(ptx, "moe_up_bf16_icb_kernel"),
 	}
 	c.wmma = ptxSM(ptx) >= 80 &&
 		hasEntry(ptx, "flash_prefill_wmma_h128_icb_kernel") &&
 		hasEntry(ptx, backend.KERNEL_PACKED_GEMM_F16_WMMA) &&
-		hasEntry(ptx, "moe_down_wmma_bf16_q4_1_icb_kernel")
+		hasEntry(ptx, "moe_up_wmma_bf16_icb_kernel")
 	return c
 }
 
@@ -95,19 +101,25 @@ func (d *Driver) PLEProjWMMA() bool { return d.matrixUnits() }
 // FlashPrefillWMMA reports the batched-prefill flash attention flash_prefill_wmma_*.
 func (d *Driver) FlashPrefillWMMA() bool { return d.matrixUnits() }
 
-// MoEWMMA reports the grouped matrix-unit expert GEMM (moe_*_wmma_*_q4_1_icb_kernel) used for prefill tiles of routed-expert models.
+// MoEWMMA reports the matrix-unit expert GEMMs (moe_*_wmma_<format>_icb_kernel, 128 pairs of an expert per block) used for the
+// prefill tiles of routed-expert models.
 func (d *Driver) MoEWMMA() bool { return d.matrixUnits() }
 
-// MoEWMMA2 reports the expert-major prefill kernels (moe_*_wmma_bf16_*).
-func (d *Driver) MoEWMMA2() bool { return d.matrixUnits() }
-
-// MoEWMMABlockK reports that moe_*_wmma_* accepts any inDim that is a whole number of 32-element quant blocks, not
-// only a whole number of 256-element slabs: the kernel carries a tail slab (shaders/moe.cu). moe_*_wmma_bf16_* does not,
-// and keeps its own stricter requirement in core/engine/compile.
-func (d *Driver) MoEWMMABlockK() bool { return d.matrixUnits() }
+// MoECaps reports every routed-expert kernel when the module has the whole family (shaders/moe.cu), and what every platform
+// has when it is older.
+func (d *Driver) MoECaps() backend.MoECaps {
+	if !d.caps.moe {
+		return backend.MoEBaseCaps()
+	}
+	return backend.MoEAllCaps()
+}
 
 // Conv2DWMMA reports the implicit-GEMM convolution conv2d_wmma_icb_kernel.
 func (d *Driver) Conv2DWMMA() bool { return d.matrixUnits() }
+
+// StreamKernels reports the kernels of core/engine/program/streams.go (shaders/streams.cu): residual streams, the
+// delta product and attention over selected tokens.
+func (d *Driver) StreamKernels() bool { return d.caps.streams }
 
 // PadRowSkip reports that the recurrent (DeltaNet) kernels, the KV store and the attention kernels treat a row
 // whose position is negative as padding (see the ROCm driver's PadRowSkip). It follows the attention module.

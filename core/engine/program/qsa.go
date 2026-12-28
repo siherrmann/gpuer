@@ -14,7 +14,9 @@ const (
 	// OP_QSA_GROUP_KEY: for every row whose position p ends a group (p % DimN == DimN-1), the key of group p/DimN.
 	// InAOffset = the index layer's K plane (float offset in the KV pool), OutOffset = its V plane, InBOffset = the
 	// gain (weights pool byte offset, fp32 [DimK]; (1 + gain) for normType 0, else gain, in Flags), DimM = rows, DimN =
-	// groupSize, DimK = head dim, ScalarParam1 = eps, ScalarParam2 = rope theta, Pad[1] = rotary dims (NeoX).
+	// groupSize, DimK = head dim, ScalarParam1 = eps, ScalarParam2 = rope theta, Pad[1] = rotary dims (RO_PE_LEADING),
+	// Pad[2..4] = the axes of RoPEConfig.axisPad: when they are set the rotation is by the T, H and W position of the
+	// group's first token, read per row from PlannedBuffers.MRoPEBlockPositions, else by the group's first slot.
 	OP_QSA_GROUP_KEY VMOpCode = 81
 	// OP_QSA_SCORE: scores[r][g] = ScalarParam1 * sum_h relu(<q[r][h], key_g>) for every complete group g of row r.
 	// InAOffset = q (act, [DimM, DimN, DimK]), AuxOffset = the index layer's V plane (KV pool), OutOffset = scores
@@ -32,10 +34,27 @@ const (
 // ScalarParam4 the group size.
 const FLASH_QSA_BIT = uint32(1) << 26
 
-// QSAGroupKey appends OP_QSA_GROUP_KEY over rows rows.
-func (b *ProgramBuilder) QSAGroupKey(rawKeyOffset, groupKeyOffset, gainOffset uint64, rows, groupSize, headDim, rotaryDim int, eps, theta float32, normType uint32) *ProgramBuilder {
-	if groupSize < 1 || headDim%32 != 0 || headDim > 256 || rotaryDim%2 != 0 || rotaryDim > headDim {
-		b.setErr(fmt.Errorf("QSAGroupKey: unsupported group size %d / head dim %d / rotary dims %d", groupSize, headDim, rotaryDim))
+// QSAGroupKey appends OP_QSA_GROUP_KEY over rows rows. rope gives the rotation of a key: its Mode must be RO_PE_LEADING
+// (RotaryDim 0 = the whole head, ThetaBase 0 = 10000), with AxisPairs set it needs PlannedBuffers.MRoPEBlockPositions,
+// AxisRows entries per axis. The other fields of rope do not apply.
+func (b *ProgramBuilder) QSAGroupKey(rawKeyOffset, groupKeyOffset, gainOffset uint64, rows, groupSize, headDim int, eps float32, normType uint32, rope RoPEConfig) *ProgramBuilder {
+	rotaryDim, theta := rope.RotaryDim, rope.ThetaBase
+	if rotaryDim == 0 {
+		rotaryDim = headDim
+	}
+	if theta <= 0 {
+		theta = 10000.0
+	}
+	if groupSize < 1 || headDim%32 != 0 || headDim > 256 || rotaryDim < 0 || rotaryDim > headDim || rope.Mode != RO_PE_LEADING {
+		b.setErr(fmt.Errorf("QSAGroupKey: unsupported group size %d / head dim %d / rotary dims %d / rope mode %d", groupSize, headDim, rotaryDim, rope.Mode))
+		return b
+	}
+	axes, err := rope.axisPad(rotaryDim)
+	if err == nil && axes[2] != 0 && int(axes[2]) < rows {
+		err = fmt.Errorf("three-axis positions of %d rows for %d rows", axes[2], rows)
+	}
+	if err != nil {
+		b.setErr(fmt.Errorf("QSAGroupKey: %w", err))
 		return b
 	}
 	op := VMMicroOp{
@@ -50,7 +69,7 @@ func (b *ProgramBuilder) QSAGroupKey(rawKeyOffset, groupKeyOffset, gainOffset ui
 		ScalarParam2: theta,
 		Flags:        normType,
 	}
-	op.Pad[1] = uint32(rotaryDim)
+	op.Pad[1], op.Pad[2], op.Pad[3], op.Pad[4] = uint32(rotaryDim), axes[0], axes[1], axes[2]
 	b.bytecode = append(b.bytecode, op)
 	return b
 }

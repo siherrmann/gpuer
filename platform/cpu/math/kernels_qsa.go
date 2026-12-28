@@ -120,11 +120,13 @@ func qsaSeqBase(a *kargs, b, hd int) int {
 }
 
 // qsaGroupKey is qsa_group_key_kernel: for every row whose position ends a group, the mean of the group's raw keys
-// (K plane, arg 0), RMS-normalised with gain (arg 2; (1 + gain) for normType 0) and rotated NeoX-style over the first
-// rotaryDim dims at the group's first position, stored in the V plane (arg 1) at the row's own slot.
+// (K plane, arg 0), RMS-normalised with gain (arg 2; (1 + gain) for normType 0) and rotated over the leading rotaryDim
+// dims, stored in the V plane (arg 1) at the row's own slot. The rotation is by the group's first position or, with an
+// axis stride (arg 11), by the T, H and W position of its first token, which every row has in blockPos (arg 15).
 func qsaGroupKey(a *kargs, name, quant string) error {
 	rows, hd, G, rot := a.n(4), a.n(5), a.n(6), a.n(7)
 	theta, eps, normType := a.fl(8), a.fl(9), a.n(10)
+	stride, pairsH, pairsW := a.n(11), a.n(12), a.n(13)
 	gain := attnSpanF32(a, 2)
 	if a.err != nil {
 		return a.err
@@ -137,9 +139,16 @@ func qsaGroupKey(a *kargs, name, quant string) error {
 		return err
 	}
 	var seqPos []int32
-	if a.has(11) {
-		seqPos = a.i32(11)
+	if a.has(14) {
+		seqPos = a.i32(14)
 		if err := attnNeed(name, "seqPos", len(seqPos), rows); err != nil {
+			return err
+		}
+	}
+	var blockPos []int32
+	if stride > 0 {
+		blockPos = a.i32(15)
+		if err := attnNeed(name, "blockPos", len(blockPos), 2*stride+rows); err != nil {
 			return err
 		}
 	}
@@ -174,18 +183,23 @@ func qsaGroupKey(a *kargs, name, quant string) error {
 			}
 			x[d] *= inv * g
 		}
-		qsaRope(x, rot, first, theta)
+		qsaRope(x, rot, theta, func(i int) int {
+			if stride == 0 {
+				return first
+			}
+			return int(blockPos[ropeAxis(i, pairsH, pairsW)*stride+r])
+		})
 		out.write(base+p*hd, x)
 	}
 	return nil
 }
 
-// qsaRope rotates the first rot dims of x NeoX-style (dim i with dim i + rot/2) at position pos.
-func qsaRope(x []float32, rot, pos int, theta float32) {
+// qsaRope rotates the first rot dims of x (dim i with dim i + rot/2), frequency i at position pos(i).
+func qsaRope(x []float32, rot int, theta float32, pos func(i int) int) {
 	half := rot / 2
 	for i := 0; i < half; i++ {
 		freq := math.Pow(float64(theta), -2*float64(i)/float64(rot))
-		s, c := math.Sincos(float64(pos) * freq)
+		s, c := math.Sincos(float64(pos(i)) * freq)
 		x0, x1 := float64(x[i]), float64(x[i+half])
 		x[i] = float32(x0*c - x1*s)
 		x[i+half] = float32(x1*c + x0*s)

@@ -5,9 +5,7 @@
 #include "kquant.hip"
 #include "matmul.hip"
 
-// MoE limits: MAX_EXPERTS experts per layer, ROUTE_THREADS router block size, GROUP lane-group width of the router and GEMV reductions.
-#define MG_MOE_MAX_EXPERTS 256
-#define MG_MOE_ROUTE_THREADS 256
+// Lane-group width of the router and GEMV reductions.
 #define MG_MOE_GROUP 32
 
 // Gate/up activation of one expert row: SwiGLU up * silu(gate) when beta <= 0, else SiTU beta tanh(gate / beta) sigmoid(gate) * (linBeta > 0 ? linBeta tanh(up / linBeta) : up) (Inkling 2).
@@ -24,26 +22,28 @@ __device__ __forceinline__ float mg_moe_gate_act(float g, float u, float beta, f
 #define MG_MOE_ROUTE_LOWEST (-3.402823466e+38f)
 
 // MoE router: per-token top-K expert selection (sigmoid or softmax scores) plus the inverse mapping expert -> pairs and the compacted active-expert list. Pair p = token * topK + slot.
-// logits: [nTok, nExperts] f32 read; ids: [nTok*topK] i32 write (expert per pair); wts: [nTok*topK] f32 write (weight per pair); counts: [256] i32 write (pairs per expert); pairs: [256, nTok] i32 write (pair ids per expert); active: [256] i32 write (experts with pairs, ascending); nActiveOut: [1] i32 write (active expert count); usage: [256] u32 incremented per selected expert or null; nTok: token count; nExperts: <= 256; topK: <= 16; flags: bit0 sigmoid scores (else softmax), bit1 renormalise the selected scores to sum 1; scale: final weight multiplier.
-// Launch: one block of 256 threads; 32-lane groups walk the tokens. Selection runs on raw logits (sigmoid saturates in fp32).
+// logits: [nTok, nExperts] f32 read; ids: [nTok*topK] i32 write (expert per pair); wts: [nTok*topK] f32 write (weight per pair); counts: [EXPERTS] i32 write (pairs per expert); pairs: [EXPERTS, nTok] i32 write (pair ids per expert); active: [EXPERTS] i32 write (experts with pairs, ascending); nActiveOut: [1] i32 write (active expert count); usage: [EXPERTS] u32 incremented per selected expert or null; bias: [nExperts] f32 read, or null: selection by sigmoid(logit) + bias (needs bit0), the weights stay the unbiased sigmoids; nTok: token count; nExperts: <= EXPERTS; topK: <= 16; flags: bit0 sigmoid scores (else softmax), bit1 renormalise the selected scores to sum 1; scale: final weight multiplier.
+// EXPERTS: most experts a layer may have, a power of two.
+// Launch: one block of EXPERTS threads; 32-lane groups walk the tokens. Selection runs on raw logits (sigmoid saturates in fp32).
+template <int EXPERTS>
 __device__ __forceinline__ void mg_moe_route_op(
     const float* logits, int* ids, float* wts, int* counts, int* pairs, int* active, int* nActiveOut,
     unsigned* usage, const float* bias, unsigned nTok, unsigned nExperts, unsigned topK, unsigned flags, float scale
 ) {
-    __shared__ int sCnt[MG_MOE_MAX_EXPERTS];
-    __shared__ int sScan[MG_MOE_MAX_EXPERTS];
+    __shared__ int sCnt[EXPERTS];
+    __shared__ int sScan[EXPERTS];
     const unsigned tid = threadIdx.x;
     const unsigned lane = tid % MG_MOE_GROUP;
     const unsigned grp = tid / MG_MOE_GROUP;
     const unsigned nGrp = blockDim.x / MG_MOE_GROUP;
-    if (tid < MG_MOE_MAX_EXPERTS) sCnt[tid] = 0;
+    if (tid < EXPERTS) sCnt[tid] = 0;
     __syncthreads();
 
     for (unsigned t = grp; t < nTok; t += nGrp) {
-        float sc[8];
+        float sc[EXPERTS / MG_MOE_GROUP];
         float mx = -INFINITY;
 #pragma unroll
-        for (int j = 0; j < 8; ++j) {
+        for (int j = 0; j < EXPERTS / MG_MOE_GROUP; ++j) {
             unsigned e = lane + MG_MOE_GROUP * (unsigned)j;
             float v = (e < nExperts) ? logits[(size_t)t * nExperts + e] : -INFINITY;
             if (bias && e < nExperts) v = 1.0f / (1.0f + expf(-v)) + bias[e];
@@ -60,7 +60,7 @@ __device__ __forceinline__ void mg_moe_route_op(
             for (int off = MG_MOE_GROUP / 2; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_xor(mx, off, MG_MOE_GROUP));
             sum = 0.0f;
 #pragma unroll
-            for (int j = 0; j < 8; ++j) sum += expf(sc[j] - mx);
+            for (int j = 0; j < EXPERTS / MG_MOE_GROUP; ++j) sum += expf(sc[j] - mx);
             for (int off = MG_MOE_GROUP / 2; off > 0; off >>= 1) sum += __shfl_xor(sum, off, MG_MOE_GROUP);
         }
         // Lane k keeps slot k's expert and score, so the topK slots are written by topK lanes at once rather than
@@ -72,7 +72,7 @@ __device__ __forceinline__ void mg_moe_route_op(
             float bv = sc[0];
             int be = (int)lane;
 #pragma unroll
-            for (int j = 1; j < 8; ++j) {
+            for (int j = 1; j < EXPERTS / MG_MOE_GROUP; ++j) {
                 if (sc[j] > bv) { bv = sc[j]; be = (int)(lane + MG_MOE_GROUP * (unsigned)j); }
             }
             for (int off = MG_MOE_GROUP / 2; off > 0; off >>= 1) {
@@ -87,7 +87,7 @@ __device__ __forceinline__ void mg_moe_route_op(
             if ((unsigned)be % MG_MOE_GROUP == lane) {
                 // knock the winner out of its owner lane's candidates
 #pragma unroll
-                for (int j = 0; j < 8; ++j) if ((int)(lane + MG_MOE_GROUP * (unsigned)j) == be) sc[j] = -INFINITY;
+                for (int j = 0; j < EXPERTS / MG_MOE_GROUP; ++j) if ((int)(lane + MG_MOE_GROUP * (unsigned)j) == be) sc[j] = -INFINITY;
             }
         }
         const float norm = (flags & 2u) ? (1.0f / total) : 1.0f;
@@ -103,23 +103,23 @@ __device__ __forceinline__ void mg_moe_route_op(
     __syncthreads();
 
     int c = 0;
-    if (tid < MG_MOE_MAX_EXPERTS) {
+    if (tid < EXPERTS) {
         c = sCnt[tid];
         counts[tid] = c;
         sScan[tid] = c > 0 ? 1 : 0;
     }
     __syncthreads();
-    // inclusive scan over the 256 "active" flags (Hillis-Steele), then compact
-    for (int off = 1; off < MG_MOE_MAX_EXPERTS; off <<= 1) {
+    // inclusive scan over the "active" flags (Hillis-Steele), then compact
+    for (int off = 1; off < EXPERTS; off <<= 1) {
         int v = 0;
-        if (tid < MG_MOE_MAX_EXPERTS && (int)tid >= off) v = sScan[tid - off];
+        if (tid < EXPERTS && (int)tid >= off) v = sScan[tid - off];
         __syncthreads();
-        if (tid < MG_MOE_MAX_EXPERTS) sScan[tid] += v;
+        if (tid < EXPERTS) sScan[tid] += v;
         __syncthreads();
     }
-    if (tid < MG_MOE_MAX_EXPERTS) {
+    if (tid < EXPERTS) {
         if (c > 0) active[sScan[tid] - 1] = (int)tid;
-        if (tid == MG_MOE_MAX_EXPERTS - 1) *nActiveOut = sScan[tid];
+        if (tid == EXPERTS - 1) *nActiveOut = sScan[tid];
     }
 }
 
@@ -130,7 +130,7 @@ extern "C" __global__ void moe_route_kernel(
     const float* logits, int* ids, float* wts, int* counts, int* pairs, int* active, int* nActive, unsigned* usage,
     unsigned nTok, unsigned nExperts, unsigned topK, unsigned flags, float scale
 ) {
-    mg_moe_route_op(logits, ids, wts, counts, pairs, active, nActive, usage, nullptr, nTok, nExperts, topK, flags, scale);
+    mg_moe_route_op<256>(logits, ids, wts, counts, pairs, active, nActive, usage, nullptr, nTok, nExperts, topK, flags, scale);
 }
 
 // ICB twin of moe_route_kernel. core/engine/compile binds every argument as a device pointer, so scalars are const T* p<Name>.
@@ -140,7 +140,7 @@ extern "C" __global__ void moe_route_icb_kernel(
     const float* logits, int* ids, float* wts, int* counts, int* pairs, int* active, int* nActive, unsigned* usage,
     const unsigned* pNTok, const unsigned* pNExperts, const unsigned* pTopK, const unsigned* pFlags, const float* pScale
 ) {
-    mg_moe_route_op(logits, ids, wts, counts, pairs, active, nActive, usage, nullptr, *pNTok, *pNExperts, *pTopK, *pFlags, *pScale);
+    mg_moe_route_op<256>(logits, ids, wts, counts, pairs, active, nActive, usage, nullptr, *pNTok, *pNExperts, *pTopK, *pFlags, *pScale);
 }
 
 // MoE router selecting by sigmoid(logit) + bias[e] (Inkling 2 score correction, eager launch); the pair weights stay the unbiased sigmoid scores. See mg_moe_route_op.
@@ -150,7 +150,7 @@ extern "C" __global__ void moe_route_bias_kernel(
     const float* logits, int* ids, float* wts, int* counts, int* pairs, int* active, int* nActive, unsigned* usage, const float* bias,
     unsigned nTok, unsigned nExperts, unsigned topK, unsigned flags, float scale
 ) {
-    mg_moe_route_op(logits, ids, wts, counts, pairs, active, nActive, usage, bias, nTok, nExperts, topK, flags, scale);
+    mg_moe_route_op<256>(logits, ids, wts, counts, pairs, active, nActive, usage, bias, nTok, nExperts, topK, flags, scale);
 }
 
 // ICB twin of moe_route_bias_kernel. core/engine/compile binds every argument as a device pointer, so scalars are const T* p<Name>.
@@ -160,7 +160,27 @@ extern "C" __global__ void moe_route_bias_icb_kernel(
     const float* logits, int* ids, float* wts, int* counts, int* pairs, int* active, int* nActive, unsigned* usage, const float* bias,
     const unsigned* pNTok, const unsigned* pNExperts, const unsigned* pTopK, const unsigned* pFlags, const float* pScale
 ) {
-    mg_moe_route_op(logits, ids, wts, counts, pairs, active, nActive, usage, bias, *pNTok, *pNExperts, *pTopK, *pFlags, *pScale);
+    mg_moe_route_op<256>(logits, ids, wts, counts, pairs, active, nActive, usage, bias, *pNTok, *pNExperts, *pTopK, *pFlags, *pScale);
+}
+
+// moe_route_icb_kernel for layers of 257 to 512 experts; counts, pairs, active and usage have room for 512.
+// logits, ids, wts, counts, pairs, active, nActive, usage, pNTok, pNExperts, pTopK, pFlags, pScale: as moe_route_icb_kernel.
+// Launch: one block of 512 threads.
+extern "C" __global__ void moe_route_wide_icb_kernel(
+    const float* logits, int* ids, float* wts, int* counts, int* pairs, int* active, int* nActive, unsigned* usage,
+    const unsigned* pNTok, const unsigned* pNExperts, const unsigned* pTopK, const unsigned* pFlags, const float* pScale
+) {
+    mg_moe_route_op<512>(logits, ids, wts, counts, pairs, active, nActive, usage, nullptr, *pNTok, *pNExperts, *pTopK, *pFlags, *pScale);
+}
+
+// moe_route_bias_icb_kernel for layers of 257 to 512 experts; counts, pairs, active and usage have room for 512.
+// logits, ids, wts, counts, pairs, active, nActive, usage, bias, pNTok, pNExperts, pTopK, pFlags, pScale: as moe_route_bias_icb_kernel.
+// Launch: one block of 512 threads.
+extern "C" __global__ void moe_route_bias_wide_icb_kernel(
+    const float* logits, int* ids, float* wts, int* counts, int* pairs, int* active, int* nActive, unsigned* usage, const float* bias,
+    const unsigned* pNTok, const unsigned* pNExperts, const unsigned* pTopK, const unsigned* pFlags, const float* pScale
+) {
+    mg_moe_route_op<512>(logits, ids, wts, counts, pairs, active, nActive, usage, bias, *pNTok, *pNExperts, *pTopK, *pFlags, *pScale);
 }
 
 // Tokens covered per router-logits block.
@@ -208,7 +228,7 @@ __device__ __forceinline__ void mg_moe_router_logits_tile(
     for (int j = 0; j < NSG; ++j) {
 #pragma unroll
         for (int i = 0; i < TPS; ++i) {
-            const float v = mg_kq_sum32(acc[j][i]);
+            const float v = mg_sum32(acc[j][i]);
             if (lane == 0 && e0 + (unsigned)j < nExperts) out[(size_t)(t0 + s * (unsigned)TPS + (unsigned)i) * nExperts + e0 + (unsigned)j] = v;
         }
     }
@@ -244,7 +264,7 @@ __device__ __forceinline__ void mg_moe_router_logits_op(
         for (unsigned k = lane * 4u; k < K; k += MG_MOE_GROUP * 4u) {
             acc += mg_moe_rl_dot4(*(const float4*)(wr + k), *(const float4*)(xr + k));
         }
-        const float v = mg_kq_sum32(acc);
+        const float v = mg_sum32(acc);
         if (lane == 0) out[(size_t)t0 * nExperts + e] = v;
         return;
     }
@@ -261,7 +281,7 @@ __device__ __forceinline__ void mg_moe_router_logits_op(
     }
 #pragma unroll
     for (int i = 0; i < MG_MOE_RL_TOK; ++i) {
-        const float v = mg_kq_sum32(acc[i]);
+        const float v = mg_sum32(acc[i]);
         if (lane == 0 && t0 + (unsigned)i < nTok) out[(size_t)(t0 + i) * nExperts + e] = v;
     }
 }
@@ -286,14 +306,35 @@ extern "C" __global__ void moe_router_logits_icb_kernel(
 
 #define MG_MOE_CHUNK 16
 
-// Expert GEMV for up to MROWS pairs of one expert: NR output rows per 32-lane group, each weight block decoded once and applied to all MROWS pair columns; GATEUP fuses gate and up with SwiGLU (up * silu(gate)).
-// x: f32 activations; w0: gate (or down) matrix bytes; w1: up matrix bytes (GATEUP only); out: [nTok*topK, outDim] f32 write; myPairs: pair ids of this expert; nPairs: pairs of this expert; c0: first pair of this chunk; inDim, outDim, topK: shapes; firstRow: first output row; lane: lane 0..31.
+// Products of an expert: DOWN reads the pair's own activation row, GATE_UP the token's row through two matrices, UP the token's row through one matrix.
+enum mg_moe_kind { MG_MOE_DOWN = 0, MG_MOE_GATE_UP = 1, MG_MOE_UP = 2 };
+
+// Activation of an expert without a gate: the square of the positive part of bound * tanh(v / bound).
+// v: up product; bound: > 0.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ float mg_moe_act_up(float v, float bound) {
+    const float p = fmaxf(bound * tanhf(v / bound), 0.0f);
+    return p * p;
+}
+
+// Sum across the 32 lanes of a group, the same bits in every lane and those mg_sum32 leaves in lane 0.
+// v: per-lane partial value.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ float mg_moe_sum32(float v) {
+#pragma unroll
+    for (int off = MG_MOE_GROUP / 2; off > 0; off >>= 1) v += __shfl_xor(v, off, MG_MOE_GROUP);
+    return v;
+}
+
+// Expert GEMV for up to MROWS pairs of one expert: NR output rows per 32-lane group, each weight block decoded once and applied to all MROWS pair columns; GATE_UP fuses gate and up with mg_moe_gate_act.
+// x: f32 activations; w0: gate (or down) matrix bytes; w1: up matrix bytes (GATE_UP only); out: [nTok*topK, outDim] f32 write; myPairs: pair ids of this expert; nPairs: pairs of this expert; c0: first pair of this chunk; inDim, outDim, topK: shapes; firstRow: first output row; lane: lane 0..31; beta, linBeta: as mg_moe_gate_act, beta is the bound of mg_moe_act_up for UP.
 // Launch: called by one 32-lane group; Q supplies the quant block traits (ELEMS, BYTES, LANES, Frag, Stage).
-template <typename Q, int NR, int MROWS, bool GATEUP>
+template <typename Q, int NR, int MROWS, mg_moe_kind KIND>
 __device__ __forceinline__ void mg_moe_chunk_op(
     const float* x, const unsigned char* w0, const unsigned char* w1, float* out,
     const int* myPairs, int nPairs, int c0, int inDim, int outDim, int topK, int firstRow, unsigned lane, float beta, float linBeta
 ) {
+    constexpr bool GATEUP = KIND == MG_MOE_GATE_UP;
     const int nb = (inDim + Q::ELEMS - 1) / Q::ELEMS;
     const size_t rowStride = (size_t)nb * (size_t)Q::BYTES;
     const unsigned ix = lane / (unsigned)Q::LANES;
@@ -305,7 +346,6 @@ __device__ __forceinline__ void mg_moe_chunk_op(
     float acc0[NR][MROWS];
     float acc1[NR][MROWS];
     size_t xRow[MROWS];
-    int pairOf[MROWS];
 #pragma unroll
     for (int r = 0; r < NR; ++r) {
         int row = firstRow + r;
@@ -320,9 +360,8 @@ __device__ __forceinline__ void mg_moe_chunk_op(
         int mc = c0 + m;
         if (mc > nPairs - 1) mc = nPairs - 1;
         const int pair = myPairs[mc];
-        pairOf[m] = pair;
-        // gate/up read the token's hidden row; down reads the pair's own activation row
-        xRow[m] = GATEUP ? (size_t)(pair / topK) * (size_t)inDim : (size_t)pair * (size_t)inDim;
+        // gate/up and up read the token's hidden row; down reads the pair's own activation row
+        xRow[m] = KIND != MG_MOE_DOWN ? (size_t)(pair / topK) * (size_t)inDim : (size_t)pair * (size_t)inDim;
     }
 
     for (int ib = (int)ix; ib < nb; ib += step) {
@@ -346,24 +385,28 @@ __device__ __forceinline__ void mg_moe_chunk_op(
         }
     }
 
+    // After the reduction every lane holds every sum, so lane l applies and stores the one of row l / MROWS and pair
+    // l % MROWS instead of lane 0 all of them in turn.
+    float a = 0.0f, b = 0.0f;
 #pragma unroll
     for (int r = 0; r < NR; ++r) {
-        const int row = firstRow + r;
 #pragma unroll
         for (int m = 0; m < MROWS; ++m) {
-            float a = mg_kq_sum32(acc0[r][m]);
-            float b = GATEUP ? mg_kq_sum32(acc1[r][m]) : 0.0f;
-            if (lane == 0u && row < outDim && c0 + m < nPairs) {
-                out[(size_t)pairOf[m] * (size_t)outDim + row] = GATEUP ? mg_moe_gate_act(a, b, beta, linBeta) : a;
-            }
+            const float g = mg_moe_sum32(acc0[r][m]);
+            const float u = GATEUP ? mg_moe_sum32(acc1[r][m]) : 0.0f;
+            if (lane == (unsigned)(r * MROWS + m)) { a = g; b = u; }
         }
+    }
+    const int row = firstRow + (int)lane / MROWS, mc = c0 + (int)lane % MROWS;
+    if (lane < (unsigned)(NR * MROWS) && row < outDim && mc < nPairs) {
+        out[(size_t)myPairs[mc] * (size_t)outDim + row] = GATEUP ? mg_moe_gate_act(a, b, beta, linBeta) : KIND == MG_MOE_UP ? mg_moe_act_up(a, beta) : a;
     }
 }
 
-// Shared body of the moe_gate_up / moe_down kernels: block (x, y) handles the y-th active expert and two 32-lane groups of NR rows each, looping over the expert's pairs in chunks of up to 16.
-// x: f32 activations (gate/up: [nTok, inDim] hidden rows; down: [nTok*topK, inDim] activations); table: [units] u64 device addresses of expert units (gate | up | down matrices back to back, matBytes each); counts: [256] i32 pairs per expert; pairs: [256, nTok] i32 pair ids per expert; active: [256] i32 active expert list; nActive: [1] i32 active expert count; out: f32 [nTok*topK, outDim] write; nTok: token count; inDim: input width; outDim: output width; topK: experts per token; matBytes: bytes of one expert matrix.
+// Shared body of the decode-form expert kernels: block (x, y) handles the y-th active expert and two 32-lane groups of NR rows each, looping over the expert's pairs in chunks of up to 16.
+// x: f32 activations (gate/up: [nTok, inDim] hidden rows; down: [nTok*topK, inDim] activations); table: [units] u64 device addresses of expert units (gate | up | down matrices back to back, gate and up of matBytes each; UP: up | down); counts: [EXPERTS] i32 pairs per expert; pairs: [EXPERTS, nTok] (the router's) i32 pair ids per expert; active: [EXPERTS] i32 active expert list; nActive: [1] i32 active expert count; out: f32 [nTok*topK, outDim] write; nTok: token count; inDim: input width; outDim: output width; topK: experts per token; matBytes: bytes of one gate or up matrix; beta, linBeta: as mg_moe_chunk_op.
 // Launch: 2D, (ceil(outDim / (2*NR)), maxActive), 64 threads; blocks past nActive exit.
-template <typename Q, int NR, bool GATEUP>
+template <typename Q, int NR, mg_moe_kind KIND>
 __device__ __forceinline__ void mg_moe_expert_entry(
     const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
     const int* nActive, float* out, unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK, unsigned matBytes,
@@ -379,61 +422,48 @@ __device__ __forceinline__ void mg_moe_expert_entry(
     const int firstRow = (int)(blockIdx.x * (2u * (unsigned)NR) + simdGroupId * (unsigned)NR);
     if (firstRow >= (int)outDim) return;
     const unsigned char* unit = (const unsigned char*)table[e];
-    const unsigned char* w0 = GATEUP ? unit : (unit + 2ull * matBytes);
-    const unsigned char* w1 = GATEUP ? (unit + matBytes) : nullptr;
+    const unsigned char* w0 = KIND != MG_MOE_DOWN ? unit : (unit + 2ull * matBytes);
+    const unsigned char* w1 = KIND == MG_MOE_GATE_UP ? (unit + matBytes) : nullptr;
     const int* myPairs = pairs + (size_t)e * nTok;
     for (int c0 = 0; c0 < n; c0 += MG_MOE_CHUNK) {
         const int cnt = min(MG_MOE_CHUNK, n - c0);
-        if (cnt <= 1)      mg_moe_chunk_op<Q, NR, 1, GATEUP>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
-        else if (cnt <= 2) mg_moe_chunk_op<Q, NR, 2, GATEUP>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
-        else if (cnt <= 4) mg_moe_chunk_op<Q, NR, 4, GATEUP>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
-        else if (cnt <= 8) mg_moe_chunk_op<Q, NR, 8, GATEUP>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
-        else               mg_moe_chunk_op<Q, NR, 16, GATEUP>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
+        if (cnt <= 1)      mg_moe_chunk_op<Q, NR, 1, KIND>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
+        else if (cnt <= 2) mg_moe_chunk_op<Q, NR, 2, KIND>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
+        else if (cnt <= 4) mg_moe_chunk_op<Q, NR, 4, KIND>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
+        else if (cnt <= 8) mg_moe_chunk_op<Q, NR, 8, KIND>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
+        else               mg_moe_chunk_op<Q, NR, 16, KIND>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, beta, linBeta);
     }
 }
 
-// Instantiates moe_gate_up_<FMT>_kernel, moe_down_<FMT>_kernel and moe_gate_up_situ_<FMT>_kernel (SiTU activation, beta and linBeta after matBytes) plus their _icb_kernel twins for quant traits TRAITS with NR rows per group. Gate/up: x [nTok, inDim=hidden] -> out [nTok*topK, outDim=interm]; down: x = that activation -> out y [nTok*topK, outDim=hidden].
-// Arguments of each kernel: x: f32 activations (gate/up: [nTok, inDim] hidden rows; down: [nTok*topK, inDim] activations); table: [units] u64 device addresses of expert units (gate | up | down matrices back to back, matBytes each); counts: [256] i32 pairs per expert; pairs: [256, nTok] i32 pair ids per expert; active: [256] i32 active expert list; nActive: [1] i32 active expert count; out: f32 [nTok*topK, outDim] write; nTok: token count; inDim: input width; outDim: output width; topK: experts per token; matBytes: bytes of one expert matrix.
-// Launch: 2D, (ceil(outDim / (2*NR)), maxActive), 64 threads.
-#define MG_MOE_DEFINE_EXPERT_KERNELS(FMT, TRAITS, NR)                                                         \
-extern "C" __global__ void moe_gate_up_##FMT##_kernel(                                                      \
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, \
-    const int* nActive, float* out, unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK,           \
-    unsigned matBytes) {                                                                                     \
-    mg_moe_expert_entry<TRAITS, NR, true>(x, table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes, 0.0f, 0.0f); \
-}                                                                                                            \
-extern "C" __global__ void moe_gate_up_##FMT##_icb_kernel(                                                  \
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, \
-    const int* nActive, float* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,       \
-    const unsigned* pTopK, const unsigned* pMat) {                                                           \
-    mg_moe_expert_entry<TRAITS, NR, true>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f); \
-}                                                                                                            \
-extern "C" __global__ void moe_down_##FMT##_kernel(                                                         \
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, \
-    const int* nActive, float* out, unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK,           \
-    unsigned matBytes) {                                                                                     \
-    mg_moe_expert_entry<TRAITS, NR, false>(x, table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes, 0.0f, 0.0f); \
-}                                                                                                            \
-extern "C" __global__ void moe_down_##FMT##_icb_kernel(                                                     \
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, \
-    const int* nActive, float* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,       \
-    const unsigned* pTopK, const unsigned* pMat) {                                                           \
-    mg_moe_expert_entry<TRAITS, NR, false>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f); \
-}                                                                                                            \
-extern "C" __global__ void moe_gate_up_situ_##FMT##_kernel(                                                 \
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, \
-    const int* nActive, float* out, unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK,           \
-    unsigned matBytes, float beta, float linBeta) {                                                          \
-    mg_moe_expert_entry<TRAITS, NR, true>(x, table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes, beta, linBeta); \
-}                                                                                                            \
-extern "C" __global__ void moe_gate_up_situ_##FMT##_icb_kernel(                                             \
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, \
-    const int* nActive, float* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,       \
-    const unsigned* pTopK, const unsigned* pMat, const float* pBeta, const float* pLinBeta) {                \
-    mg_moe_expert_entry<TRAITS, NR, true>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, *pBeta, *pLinBeta); \
+// Gate and up products of every active expert fused with SwiGLU, q4_1 weights (eager launch); see mg_moe_expert_entry.
+// x: [nTok, inDim] f32 read, a row per token; table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes: as mg_moe_expert_entry.
+// Launch: 2D, (ceil(outDim / 4), maxActive), 64 threads.
+extern "C" __global__ void moe_gate_up_q4_1_kernel(
+    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, const int* nActive, float* out,
+    unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK, unsigned matBytes
+) {
+    mg_moe_expert_entry<mg_gemv_q4_1, 2, MG_MOE_GATE_UP>(x, table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes, 0.0f, 0.0f);
 }
 
-MG_MOE_DEFINE_EXPERT_KERNELS(q4_1, mg_gemv_q4_1, 2)
+// Gate and up products of every active expert fused with the SiTU activation, q4_1 weights (eager launch); see mg_moe_expert_entry.
+// x: [nTok, inDim] f32 read, a row per token; table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes: as mg_moe_expert_entry; beta, linBeta: as mg_moe_gate_act.
+// Launch: 2D, (ceil(outDim / 4), maxActive), 64 threads.
+extern "C" __global__ void moe_gate_up_situ_q4_1_kernel(
+    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, const int* nActive, float* out,
+    unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK, unsigned matBytes, float beta, float linBeta
+) {
+    mg_moe_expert_entry<mg_gemv_q4_1, 2, MG_MOE_GATE_UP>(x, table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes, beta, linBeta);
+}
+
+// Down product of every active expert, q4_1 weights (eager launch); see mg_moe_expert_entry.
+// x: [nTok*topK, inDim] f32 read, a row per pair; table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes: as mg_moe_expert_entry.
+// Launch: 2D, (ceil(outDim / 4), maxActive), 64 threads.
+extern "C" __global__ void moe_down_q4_1_kernel(
+    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, const int* nActive, float* out,
+    unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK, unsigned matBytes
+) {
+    mg_moe_expert_entry<mg_gemv_q4_1, 2, MG_MOE_DOWN>(x, table, counts, pairs, active, nActive, out, nTok, inDim, outDim, topK, matBytes, 0.0f, 0.0f);
+}
 
 // T3_2 scale of every grid code: 0 for code 0, else fp32(2^((k - 328) / 32)) (backend.T3_2Grid).
 __constant__ float mg_t3_2_grid[256] = {
@@ -610,14 +640,15 @@ __device__ __forceinline__ void mg_moe_tier_entry(
     const unsigned lane = threadIdx.x % MG_KQUANT_SG;
     const int firstRow = (int)(blockIdx.x * (2u * (unsigned)NR) + simdGroupId * (unsigned)NR);
     if (firstRow >= (int)outDim) return;
+    constexpr mg_moe_kind KIND = GATEUP ? MG_MOE_GATE_UP : MG_MOE_DOWN;
     const unsigned char* w0 = GATEUP ? (unit + 16) : (unit + hdr[3]);
     const unsigned char* w1 = GATEUP ? (unit + hdr[2]) : nullptr;
     const int* myPairs = pairs + (size_t)e * nTok;
     for (int c0 = 0; c0 < n; c0 += MG_MOE_CHUNK) {
         const int cnt = min(MG_MOE_CHUNK, n - c0);
-        if (cnt <= 1)      mg_moe_chunk_op<Q, NR, 1, GATEUP>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, 0.0f, 0.0f);
-        else if (cnt <= 4) mg_moe_chunk_op<Q, NR, 4, GATEUP>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, 0.0f, 0.0f);
-        else               mg_moe_chunk_op<Q, NR, 16, GATEUP>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, 0.0f, 0.0f);
+        if (cnt <= 1)      mg_moe_chunk_op<Q, NR, 1, KIND>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, 0.0f, 0.0f);
+        else if (cnt <= 4) mg_moe_chunk_op<Q, NR, 4, KIND>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, 0.0f, 0.0f);
+        else               mg_moe_chunk_op<Q, NR, 16, KIND>(x, w0, w1, out, myPairs, n, c0, (int)inDim, (int)outDim, (int)topK, firstRow, lane, 0.0f, 0.0f);
     }
 }
 
@@ -651,191 +682,335 @@ extern "C" __global__ void moe_down_##FMT##_icb_kernel(                         
 
 MG_MOE_DEFINE_TIER_KERNELS(t3_2, mg_gemv_t3_2, 67u)
 MG_MOE_DEFINE_TIER_KERNELS(p5_1, mg_gemv_p5_1, 64u)
+// FP8 expert weights with block scales ("FP8B", 132 B per 128 values: fp32 scale | 128 E4M3 codes, value = scale * code). Lane il owns values 8*il..8*il+7.
+// An E4M3 code shifted by 7 is the half with the same mantissa and an exponent bias of 15 instead of 7, subnormals included: 2^-8 of the value.
+struct mg_gemv_fp8b {
+    static constexpr int ELEMS = 128;
+    static constexpr int BYTES = 132;
+    static constexpr int LANES = 16;
+    struct Stage { float x[8]; };
+    __device__ __forceinline__ static void stage(const float* xb, unsigned il, Stage& s) {
+#pragma unroll
+        for (unsigned i = 0; i < 8u; ++i) s.x[i] = xb[8u * il + i];
+    }
+    struct Frag { float d; unsigned q[2]; };
+    __device__ __forceinline__ static Frag frag(const unsigned char* blk, unsigned il) {
+        const unsigned* w = (const unsigned*)blk + 1u + 2u * il;
+        Frag f;
+        f.d = *(const float*)blk * 256.0f;
+        f.q[0] = w[0];
+        f.q[1] = w[1];
+        return f;
+    }
+    __device__ __forceinline__ static float apply(const Frag& f, const Stage& s) {
+        float acc = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const unsigned v = f.q[i >> 2] >> (8 * (i & 3));
+            acc += mg_half_to_float((unsigned short)(((v & 0x7Fu) << 7) | ((v & 0x80u) << 8))) * s.x[i];
+        }
+        return f.d * acc;
+    }
+};
+
+// The 8 bytes at p, whatever its alignment.
+// p: read, only the words that hold those bytes are touched; lo, hi: bytes 0..3 and 4..7 write.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ void mg_moe_load8(const unsigned char* p, unsigned& lo, unsigned& hi) {
+    const unsigned* a = (const unsigned*)((size_t)p & ~(size_t)3);
+    const unsigned sh = 8u * (unsigned)((size_t)p & 3u);
+    const unsigned w1 = a[1], w2 = *(const unsigned*)(((size_t)p + 7u) & ~(size_t)3);
+    lo = (unsigned)((((unsigned long long)w1 << 32) | a[0]) >> sh);
+    hi = (unsigned)((((unsigned long long)w2 << 32) | w1) >> sh);
+}
+
+// Scale of an MXFP4 block for codes read as integers: 2^(e - 128), e = the block's shared exponent.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ float mg_moe_mx_scale(unsigned e) { return __uint_as_float(e < 2u ? 0x00200000u << e : (e - 1u) << 23); }
+
+// Value of an MXFP4 code (sign, 2 exponent bits, 1 mantissa bit) times 2: 0 1 2 3 4 6 8 12.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ float mg_moe_mx_value(unsigned q) {
+    const float v = (float)((0xC8643210u >> (4u * (q & 7u))) & 0xFu);
+    return (q & 8u) ? -v : v;
+}
+
+// MXFP4 expert weights (17 B per 32 values: exponent byte | 16 bytes, low nibbles = values 0..15, high nibbles = 16..31). Lane il owns 8 values: bytes
+// 8*(il/2).. of the low (il even) or high nibbles.
+struct mg_gemv_mxfp4 {
+    static constexpr int ELEMS = 32;
+    static constexpr int BYTES = 17;
+    static constexpr int LANES = 4;
+    struct Stage { float x[8]; };
+    __device__ __forceinline__ static void stage(const float* xb, unsigned il, Stage& s) {
+        const float* xl = xb + 16u * (il & 1u) + 8u * (il >> 1);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) s.x[i] = xl[i];
+    }
+    struct Frag { float d; unsigned q[2]; };
+    __device__ __forceinline__ static Frag frag(const unsigned char* blk, unsigned il) {
+        Frag f;
+        f.d = mg_moe_mx_scale(blk[0]);
+        mg_moe_load8(blk + 1u + 8u * (il >> 1), f.q[0], f.q[1]);
+        f.q[0] >>= 4u * (il & 1u);
+        f.q[1] >>= 4u * (il & 1u);
+        return f;
+    }
+    __device__ __forceinline__ static float apply(const Frag& f, const Stage& s) {
+        float acc = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) acc += mg_moe_mx_value(f.q[i >> 2] >> (8 * (i & 3))) * s.x[i];
+        return f.d * acc;
+    }
+};
+
+// Half (BF = false) and bfloat16 (BF = true) expert weights in groups of 32 values. Lane il owns values 8*il..8*il+7.
+template <bool BF>
+struct mg_gemv_f16 {
+    static constexpr int ELEMS = 32;
+    static constexpr int BYTES = 64;
+    static constexpr int LANES = 4;
+    struct Stage { float x[8]; };
+    __device__ __forceinline__ static void stage(const float* xb, unsigned il, Stage& s) {
+#pragma unroll
+        for (unsigned i = 0; i < 8u; ++i) s.x[i] = xb[8u * il + i];
+    }
+    struct Frag { float w[8]; };
+    __device__ __forceinline__ static Frag frag(const unsigned char* blk, unsigned il) {
+        const unsigned short* h = (const unsigned short*)blk + 8u * il;
+        Frag f;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) f.w[i] = BF ? __uint_as_float((unsigned)h[i] << 16) : mg_half_to_float(h[i]);
+        return f;
+    }
+    __device__ __forceinline__ static float apply(const Frag& f, const Stage& s) {
+        float acc = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) acc += f.w[i] * s.x[i];
+        return acc;
+    }
+};
+
+// Prefill reads expert weights in slabs: the values of a row that are staged together. A slab trait per format names
+// ELEMS, BYTES: values and bytes of a slab (at most 272 bytes, 64 rows of two matrices have to fit the shared memory); read8(s, k, w): decodes values k..k+7 (k a multiple of 8) of the slab staged at s.
+// No launch geometry.
+struct mg_moe_slab_q4_1 {
+    static constexpr int ELEMS = 256, BYTES = 160;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const unsigned char* b = s + (k >> 5) * 20;
+        const unsigned dm = *(const unsigned*)b;
+        const float d = mg_half_to_float((unsigned short)(dm & 0xFFFFu)), m = mg_half_to_float((unsigned short)(dm >> 16));
+        const unsigned* q = (const unsigned*)(b + 4 + (k & 15));
+        const int hi = (k & 16) >> 2;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = (float)((q[i >> 2] >> (8 * (i & 3) + hi)) & 0xFu) * d + m;
+    }
+};
+
+struct mg_moe_slab_q4_0 {
+    static constexpr int ELEMS = 256, BYTES = 144;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const unsigned short* b = (const unsigned short*)(s + (k >> 5) * 18);
+        const float d = mg_half_to_float(b[0]);
+        const unsigned short* q = b + 1 + ((k & 15) >> 1);
+        const int hi = (k & 16) >> 2;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = (float)((int)(((unsigned)q[i >> 1] >> (8 * (i & 1) + hi)) & 0xFu) - 8) * d;
+    }
+};
+
+struct mg_moe_slab_q8_0 {
+    static constexpr int ELEMS = 256, BYTES = 272;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const unsigned short* b = (const unsigned short*)(s + (k >> 5) * 34);
+        const float d = mg_half_to_float(b[0]);
+        const unsigned short* q = b + 1 + ((k & 31) >> 1);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = (float)(signed char)((unsigned)q[i >> 1] >> (8 * (i & 1))) * d;
+    }
+};
+
+// Scale and offset of 32-value group g of a Q4_K or Q5_K block (12 bytes of 6-bit pairs behind two halves).
+// b: block; g: group 0..7; scale, base: value = scale * code - base.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ void mg_moe_k_scales(const unsigned char* b, int g, float& scale, float& base) {
+    const unsigned dm = *(const unsigned*)b;
+    const unsigned* sc = (const unsigned*)(b + 4);
+    const int at = 8 * (g & 3);
+    const unsigned a = sc[0] >> at, m = sc[1] >> at, h = sc[2] >> at;
+    const unsigned ds = g < 4 ? (a & 63u) : ((h & 15u) | ((a >> 2) & 48u));
+    const unsigned ms = g < 4 ? (m & 63u) : (((h >> 4) & 15u) | ((m >> 2) & 48u));
+    scale = mg_half_to_float((unsigned short)(dm & 0xFFFFu)) * (float)ds;
+    base = mg_half_to_float((unsigned short)(dm >> 16)) * (float)ms;
+}
+
+struct mg_moe_slab_q4_K {
+    static constexpr int ELEMS = 256, BYTES = 144;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const int g = k >> 5;
+        float d, m;
+        mg_moe_k_scales(s, g, d, m);
+        const unsigned* q = (const unsigned*)(s + 16 + (g >> 1) * 32 + (k & 31));
+        const int hi = (g & 1) * 4;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = (float)((q[i >> 2] >> (8 * (i & 3) + hi)) & 0xFu) * d - m;
+    }
+};
+
+struct mg_moe_slab_q5_K {
+    static constexpr int ELEMS = 256, BYTES = 176;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const int g = k >> 5;
+        float d, m;
+        mg_moe_k_scales(s, g, d, m);
+        const unsigned* q = (const unsigned*)(s + 48 + (g >> 1) * 32 + (k & 31));
+        const unsigned* h = (const unsigned*)(s + 16 + (k & 31));
+        const int hi = (g & 1) * 4;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int at = 8 * (i & 3);
+            w[i] = (float)(((q[i >> 2] >> (at + hi)) & 0xFu) | (((h[i >> 2] >> (at + g)) & 1u) << 4)) * d - m;
+        }
+    }
+};
+
+struct mg_moe_slab_q6_K {
+    static constexpr int ELEMS = 256, BYTES = 210;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const int n = k >> 7, g = (k >> 5) & 3, l = k & 31;
+        const unsigned* q = (const unsigned*)(s + n * 64 + (g & 1) * 32 + l);
+        const unsigned* h = (const unsigned*)(s + 128 + n * 32 + l);
+        const float d = mg_half_to_float(*(const unsigned short*)(s + 208)) * (float)(signed char)s[192 + (k >> 4)];
+        const int hi = (g >> 1) * 4;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int at = 8 * (i & 3);
+            w[i] = (float)((int)(((q[i >> 2] >> (at + hi)) & 0xFu) | (((h[i >> 2] >> (at + 2 * g)) & 3u) << 4)) - 32) * d;
+        }
+    }
+};
+
+struct mg_moe_slab_pq2_0 {
+    static constexpr int ELEMS = 256, BYTES = 68;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const unsigned short* b = (const unsigned short*)(s + (k >> 7) * 34);
+        const float d = mg_half_to_float(b[0]);
+        const unsigned q = b[1 + ((k & 127) >> 3)];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = (float)((int)((q >> (2 * i)) & 3u) - 1) * d;
+    }
+};
+
+struct mg_moe_slab_p5_1 {
+    static constexpr int ELEMS = 256, BYTES = 80;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const unsigned* b = (const unsigned*)(s + (k >> 7) * 40);
+        const int c = (k >> 5) & 3, i0 = (k & 31) >> 2;
+        const float d = mg_half_to_float((unsigned short)(b[9] >> 16));
+        const unsigned long long high = (unsigned long long)b[8] | ((unsigned long long)b[9] << 32);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int j = i & 3, n = i0 + (i >> 2), part = n / 3;
+            const unsigned lo = (b[2 * c] >> (8 * j)) & 0xFFu, hi = (b[2 * c + 1] >> (8 * j)) & 0xFFu;
+            unsigned t = part == 0 ? (lo & 0xFEu) : part == 1 ? (hi & 0xFEu) : (((lo & 1u) | ((hi & 1u) << 1) | (((unsigned)(high >> (12 * c + 3 * j)) & 7u) << 2)) << 3);
+            for (int r = n - 3 * part; r > 0; --r) t = (5u * t) & 0xFFu;
+            w[i] = (float)((int)((5u * t) >> 8) - 2) * d;
+        }
+    }
+};
+
+struct mg_moe_slab_fp8b {
+    static constexpr int ELEMS = 256, BYTES = 264;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const unsigned* b = (const unsigned*)(s + (k >> 7) * 132);
+        const float d = *(const float*)b * 256.0f;
+        const unsigned* q = b + 1 + ((k & 127) >> 2);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const unsigned v = q[i >> 2] >> (8 * (i & 3));
+            w[i] = mg_half_to_float((unsigned short)(((v & 0x7Fu) << 7) | ((v & 0x80u) << 8))) * d;
+        }
+    }
+};
+
+struct mg_moe_slab_mxfp4 {
+    static constexpr int ELEMS = 256, BYTES = 136;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+        const unsigned char* b = s + (k >> 5) * 17;
+        const float d = mg_moe_mx_scale(b[0]);
+        unsigned q[2];
+        mg_moe_load8(b + 1 + (k & 15), q[0], q[1]);
+        const int hi = (k & 16) >> 2;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = mg_moe_mx_value(q[i >> 2] >> (8 * (i & 3) + hi)) * d;
+    }
+};
+
+struct mg_moe_slab_f16 {
+    static constexpr int ELEMS = 128, BYTES = 256;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = mg_half_to_float(((const unsigned short*)s)[k + i]);
+    }
+};
+
+struct mg_moe_slab_bf16 {
+    static constexpr int ELEMS = 128, BYTES = 256;
+    __device__ __forceinline__ static void read8(const unsigned char* s, int k, float* w) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = __uint_as_float((unsigned)((const unsigned short*)s)[k + i] << 16);
+    }
+};
+
+// 16 bytes of a weight row whose format only promises 2-byte alignment.
+struct __attribute__((packed, aligned(2))) mg_moe_bytes16 { unsigned v[4]; };
+
+// Piece i (16 bytes) of the BYTES bytes at p; the bytes behind the end of the slab are zero and not read.
+// Per-thread helper, no launch geometry.
+template <int BYTES>
+__device__ __forceinline__ uint4 mg_moe_piece(const unsigned char* p, int i) {
+    if (BYTES % 16 == 0) return ((const uint4*)p)[i];
+    if (i < BYTES / 16) {
+        const mg_moe_bytes16 b = ((const mg_moe_bytes16*)p)[i];
+        return make_uint4(b.v[0], b.v[1], b.v[2], b.v[3]);
+    }
+    unsigned v[4] = {0u, 0u, 0u, 0u};
+    const unsigned short* tail = (const unsigned short*)(p + 16 * i);
+#pragma unroll
+    for (int j = 0; j < (BYTES % 16) / 2; ++j) v[j >> 1] |= (unsigned)tail[j] << (16 * (j & 1));
+    return make_uint4(v[0], v[1], v[2], v[3]);
+}
+
+// Piece i (16 bytes) of slab `slab` of a weight row of rowBytes bytes that ends within a slab; the bytes behind the row are zero and not read.
+// ODD: rows of the format may have an odd number of bytes, so the pieces of a row lie at any address.
+// Per-thread helper, no launch geometry.
+template <int BYTES, bool ODD>
+__device__ __forceinline__ uint4 mg_moe_row_piece(const unsigned char* row, int slab, int i, int rowBytes) {
+    const unsigned char* p = row + (size_t)slab * BYTES;
+    const int left = rowBytes - slab * BYTES - 16 * i;
+    if (ODD) {
+        unsigned b[4] = {0u, 0u, 0u, 0u};
+        for (int j = 0; j < min(left, 16); ++j) b[j >> 2] |= (unsigned)p[16 * i + j] << (8 * (j & 3));
+        return make_uint4(b[0], b[1], b[2], b[3]);
+    }
+    if (left >= 16) {
+        const mg_moe_bytes16 b = ((const mg_moe_bytes16*)p)[i];
+        return make_uint4(b.v[0], b.v[1], b.v[2], b.v[3]);
+    }
+    unsigned v[4] = {0u, 0u, 0u, 0u};
+    const unsigned short* tail = (const unsigned short*)(p + 16 * i);
+    for (int j = 0; j < left / 2; ++j) v[j >> 1] |= (unsigned)tail[j] << (16 * (j & 1));
+    return make_uint4(v[0], v[1], v[2], v[3]);
+}
 
 #if defined(__gfx1200__) || defined(__gfx1201__)
-#define MG_MOE_RAW_STRIDE 11   // uint4 per staged weight row: 8 Q4_1 blocks = 160 B, padded to 176 B (16 B aligned)
-#define MG_MOE_XS_STRIDE 264   // bf16 per staged activation row (256 + 8 pad)
+#define MG_MOE_TILE_PAIRS 128
 typedef __bf16 mg_v8bf __attribute__((ext_vector_type(8)));
 
-// Dequantises 8 consecutive Q4_1 elements of a staged block (value = d*q + m, element k = low nibble of byte k for k < 16, high nibble of byte k-16 above), rounded to bf16 (bf16 keeps fp32 range; fp16 overflows on real expert activations).
-// blk: Q4_1 block bytes (d, m halves then 16 packed bytes); kOff: first element 0..31 (multiple of 8).
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ mg_v8bf mg_moe_dequant8(const unsigned char* blk, int kOff) {
-    const unsigned dm = *(const unsigned*)blk;
-    const float d = mg_half_to_float((unsigned short)(dm & 0xFFFFu));
-    const float m = mg_half_to_float((unsigned short)(dm >> 16));
-    const uint2 q = *(const uint2*)(blk + 4 + (kOff & 15));
-    const bool hi = kOff >= 16;
-    mg_v8bf out;
-#pragma unroll
-    for (int i = 0; i < 8; i++) {
-        const unsigned w = (i < 4) ? q.x : q.y;
-        const unsigned byte = (w >> (8 * (i & 3))) & 0xFFu;
-        const unsigned nib = hi ? (byte >> 4) : (byte & 0xFu);
-        out[i] = (__bf16)((float)nib * d + m);
-    }
-    return out;
-}
-
-// Prefill expert GEMM on matrix units: one block = one active expert x 64 weight rows x up to 32 of its pairs. Activations are gathered through the pair list and staged as bf16, Q4_1 weights are staged raw and dequantised per fragment, accumulation is fp32; GATEUP fuses SwiGLU.
-// x: f32 activations (gate/up: [nTok, inDim] hidden rows; down: [nTok*topK, inDim] activations); table: [units] u64 device addresses of expert units (gate | up | down matrices back to back, matBytes each); counts: [256] i32 pairs per expert; pairs: [256, nTok] i32 pair ids per expert; active: [256] i32 active expert list; nActive: [1] i32 active expert count; out: f32 [nTok*topK, outDim] write; nTok: token count; inDim: input width; outDim: output width; topK: experts per token; matBytes: bytes of one expert matrix.
-// Launch: 3D, (ceil(outDim / 64), ceil(maxPairs / 32), maxActive), 256 threads; gfx12 only.
-template <bool GATEUP>
-__device__ __forceinline__ void mg_moe_wmma_op(
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
-    const int* nActive, float* out, unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK, unsigned matBytes,
-    float beta, float linBeta
-) {
-    const int ae = (int)blockIdx.z;
-    if (ae >= *nActive) return;
-    const int e = active[ae];
-    const int n = counts[e];
-    const int m0 = (int)blockIdx.y * 32;
-    if (m0 >= n) return;
-    const int n0 = (int)blockIdx.x * 64;
-    __shared__ uint4 rawG[64 * MG_MOE_RAW_STRIDE];
-    __shared__ uint4 rawU[GATEUP ? 64 * MG_MOE_RAW_STRIDE : 1];
-    __shared__ __bf16 sxs[32 * MG_MOE_XS_STRIDE] __attribute__((aligned(16)));
-    __shared__ int sPair[32];
-    const unsigned lid = threadIdx.x;
-    const int lane = (int)(lid & 31u);
-    const int wave = (int)(lid >> 5);
-    const int mf = wave & 1, nf = wave >> 1;
-    const unsigned char* unit = (const unsigned char*)table[e];
-    const unsigned char* wg = GATEUP ? unit : (unit + 2ull * matBytes);
-    const unsigned char* wu = GATEUP ? (unit + matBytes) : nullptr;
-    const size_t rowStride = (size_t)(inDim / 32) * 20;
-    const int* myPairs = pairs + (size_t)e * nTok;
-    if (lid < 32) sPair[lid] = (m0 + (int)lid < n) ? myPairs[m0 + (int)lid] : -1;
-    __syncthreads();
-
-    mg_v8f accG = (mg_v8f){0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
-    mg_v8f accU = accG;
-    // Slabs of 256 elements (8 Q4_1 blocks each) plus a TAIL slab of whatever whole blocks are left over, so what
-    // this needs of inDim is a whole number of 32-element blocks and not a whole number of 256-element slabs.
-    // Inkling 2's down projection is 576 wide -- two slabs and two blocks -- and used to be turned away by the
-    // stricter requirement and run the decode form instead, which measured 4.4x slower on the Metal twin of this
-    // kernel. core/engine/compile asks the driver (MoEWMMABlockK) before relying on it.
-    const int nBlocks = (int)inDim / 32;
-    const int nSlabs = (nBlocks + 7) / 8;
-    for (int slab = 0; slab < nSlabs; slab++) {
-        const int nb = min(8, nBlocks - slab * 8); // blocks in this slab: 8 except possibly the last
-        const int kThis = nb * 32;                 // its elements
-        if (nb < 8) {
-            // A tail is not a whole number of 16-byte loads (nb * 20 bytes), so it is staged a word at a time. 20
-            // is a multiple of 4 and a row stride is a whole number of blocks, so the addresses stay 4-byte
-            // aligned, and the last word of the last row ends exactly on the end of the matrix.
-            const int wordsPerRow = nb * 5;
-            for (int c = (int)lid; c < 64 * wordsPerRow; c += 256) {
-                const int row = c / wordsPerRow, u = c - row * wordsPerRow;
-                unsigned vg = 0u, vu = 0u;
-                if (n0 + row < (int)outDim) {
-                    const size_t off = (size_t)(n0 + row) * rowStride + (size_t)slab * 160 + (size_t)u * 4;
-                    vg = *(const unsigned*)(wg + off);
-                    if (GATEUP) vu = *(const unsigned*)(wu + off);
-                }
-                ((unsigned*)rawG)[row * (MG_MOE_RAW_STRIDE * 4) + u] = vg;
-                if (GATEUP) ((unsigned*)rawU)[row * (MG_MOE_RAW_STRIDE * 4) + u] = vu;
-            }
-        } else {
-            // weights: 64 rows x 160 B per matrix, 16-byte loads (contiguous per row: friendly to PCIe-mapped host memory)
-            for (int c = (int)lid; c < 640; c += 256) {
-                const int row = c / 10, w = c - row * 10;
-                uint4 vg = make_uint4(0u, 0u, 0u, 0u), vu = vg;
-                if (n0 + row < (int)outDim) {
-                    const size_t off = (size_t)(n0 + row) * rowStride + (size_t)slab * 160 + (size_t)w * 16;
-                    vg = *(const uint4*)(wg + off);
-                    if (GATEUP) vu = *(const uint4*)(wu + off);
-                }
-                rawG[row * MG_MOE_RAW_STRIDE + w] = vg;
-                if (GATEUP) rawU[row * MG_MOE_RAW_STRIDE + w] = vu;
-            }
-        }
-        // activations: 32 pair rows x this slab's floats, gathered through the pair list. A tail slab writes only
-        // the first kThis of each staged row and the fragment loop below reads only those, so whatever an earlier
-        // slab left past them is never read.
-        const int f4PerRow = kThis / 4;
-        for (int idx = (int)lid; idx < 32 * f4PerRow; idx += 256) {
-            const int r = idx / f4PerRow, k4 = (idx - r * f4PerRow) * 4;
-            const int p = sPair[r];
-            float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
-            if (p >= 0) {
-                const size_t row = GATEUP ? (size_t)(p / (int)topK) : (size_t)p;
-                v = *(const float4*)(x + row * (size_t)inDim + (size_t)slab * 256 + (size_t)k4);
-            }
-            __bf16* dst = sxs + r * MG_MOE_XS_STRIDE + k4;
-            dst[0] = (__bf16)v.x; dst[1] = (__bf16)v.y; dst[2] = (__bf16)v.z; dst[3] = (__bf16)v.w;
-        }
-        __syncthreads();
-        const unsigned char* bG = (const unsigned char*)rawG + (size_t)(nf * 16 + (lane & 15)) * (MG_MOE_RAW_STRIDE * 16);
-        const unsigned char* bU = GATEUP ? ((const unsigned char*)rawU + (size_t)(nf * 16 + (lane & 15)) * (MG_MOE_RAW_STRIDE * 16)) : nullptr;
-        for (int blk = 0; blk < nb; blk++) {
-#pragma unroll
-            for (int ks = 0; ks < 2; ks++) {
-                const int kOff = ks * 16 + (lane >> 4) * 8;
-                mg_v8bf a = *(const mg_v8bf*)(sxs + (mf * 16 + (lane & 15)) * MG_MOE_XS_STRIDE + blk * 32 + kOff);
-                accG = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, mg_moe_dequant8(bG + blk * 20, kOff), accG);
-                if (GATEUP) accU = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, mg_moe_dequant8(bU + blk * 20, kOff), accU);
-            }
-        }
-        __syncthreads();
-    }
-    const int col = n0 + nf * 16 + (lane & 15);
-    if (col < (int)outDim) {
-#pragma unroll
-        for (int i = 0; i < 8; i++) {
-            const int p = sPair[mf * 16 + (lane >> 4) * 8 + i];
-            if (p < 0) continue;
-            const float g = accG[i];
-            out[(size_t)p * (size_t)outDim + col] = GATEUP ? mg_moe_gate_act(g, accU[i], beta, linBeta) : g;
-        }
-    }
-}
-#endif
-
-// Prefill gate/up expert GEMM on matrix units, SwiGLU fused (ICB only); see mg_moe_wmma_op.
-// x, table, counts, pairs, active, nActive, out: as the eager kernel; pNTok, pIn, pOut, pTopK, pMat: nTok, inDim, outDim, topK, matBytes.
-// Launch: 3D, (ceil(outDim / 64), ceil(maxPairs / 32), maxActive), 256 threads.
-extern "C" __global__ void moe_gate_up_wmma_q4_1_icb_kernel(
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
-    const int* nActive, float* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,
-    const unsigned* pTopK, const unsigned* pMat) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
-    mg_moe_wmma_op<true>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f);
-#endif
-}
-
-// Prefill gate/up expert GEMM on matrix units with the SiTU activation (ICB only); see mg_moe_wmma_op.
-// x, table, counts, pairs, active, nActive, out: as moe_gate_up_wmma_q4_1_icb_kernel; pNTok, pIn, pOut, pTopK, pMat: nTok, inDim, outDim, topK, matBytes; pBeta, pLinBeta: SiTU caps.
-// Launch: 3D, (ceil(outDim / 64), ceil(maxPairs / 32), maxActive), 256 threads.
-extern "C" __global__ void moe_gate_up_situ_wmma_q4_1_icb_kernel(
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
-    const int* nActive, float* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,
-    const unsigned* pTopK, const unsigned* pMat, const float* pBeta, const float* pLinBeta) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
-    mg_moe_wmma_op<true>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, *pBeta, *pLinBeta);
-#endif
-}
-
-// Prefill down expert GEMM on matrix units, down projection (ICB only); see mg_moe_wmma_op.
-// x, table, counts, pairs, active, nActive, out: as the eager kernel; pNTok, pIn, pOut, pTopK, pMat: nTok, inDim, outDim, topK, matBytes.
-// Launch: 3D, (ceil(outDim / 64), ceil(maxPairs / 32), maxActive), 256 threads.
-extern "C" __global__ void moe_down_wmma_q4_1_icb_kernel(
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
-    const int* nActive, float* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,
-    const unsigned* pTopK, const unsigned* pMat) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
-    mg_moe_wmma_op<false>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f);
-#endif
-}
-
-#if defined(__gfx1200__) || defined(__gfx1201__)
-#define MG_MOE2_BM 128
-
-// Loads 8 consecutive activation elements as a bf16 A fragment; fp32 sources are converted.
+// Loads 8 consecutive activations as a bf16 A fragment.
 // p: source pointer.
 // Per-thread helper, no launch geometry.
-__device__ __forceinline__ mg_v8bf mg_moe2_loadA(const float* p) {
+__device__ __forceinline__ mg_v8bf mg_moe_load_a(const float* p) {
     const float4 a = *(const float4*)p;
     const float4 b = *(const float4*)(p + 4);
     mg_v8bf r;
@@ -843,51 +1018,59 @@ __device__ __forceinline__ mg_v8bf mg_moe2_loadA(const float* p) {
     r[4] = (__bf16)b.x; r[5] = (__bf16)b.y; r[6] = (__bf16)b.z; r[7] = (__bf16)b.w;
     return r;
 }
-// Loads 8 consecutive activation elements as a bf16 A fragment; bf16 sources load directly.
-// p: source pointer.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ mg_v8bf mg_moe2_loadA(const __bf16* p) { return *(const mg_v8bf*)p; }
 
-// Stores one result element, converting to the output type (fp32 or bf16).
-// out: destination array; i: element index; v: value.
+// Decodes weights k..k+7 of the slab staged at s into a bf16 B fragment.
 // Per-thread helper, no launch geometry.
-__device__ __forceinline__ void mg_moe2_store(float* out, size_t i, float v) { out[i] = v; }
-// Stores one result element, converting to the output type (fp32 or bf16).
-// out: destination array; i: element index; v: value.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ void mg_moe2_store(__bf16* out, size_t i, float v) { out[i] = (__bf16)v; }
+template <typename S>
+__device__ __forceinline__ mg_v8bf mg_moe_load_b(const unsigned char* s, int k) {
+    float w[8];
+    S::read8(s, k, w);
+    mg_v8bf r;
+#pragma unroll
+    for (int i = 0; i < 8; i++) r[i] = (__bf16)w[i];
+    return r;
+}
 
-// Prefill v2 expert GEMM: one block = one active expert x 64 weight rows x up to 128 of its pairs, so the expert's weight slab streams from its home exactly once per block. The activation tile is read straight into the A fragments (fp32 hidden rows for gate/up, bf16 activations for down); the next weight slab is loaded into registers while the current one is multiplied. gate/up writes bf16 activations, down writes fp32.
-// x: XT activations (gate/up: [nTok, inDim] hidden rows; down: [nTok*topK, inDim] activations); table: [units] u64 device addresses of expert units (gate | up | down matrices back to back, matBytes each); counts: [256] i32 pairs per expert; pairs: [256, nTok] i32 pair ids per expert; active: [256] i32 active expert list; nActive: [1] i32 active expert count; out: OT [nTok*topK, outDim] write; nTok: token count; inDim: input width; outDim: output width; topK: experts per token; matBytes: bytes of one expert matrix.
+// Prefill expert GEMM: one block = one active expert x 64 weight rows x up to 128 of its pairs, so the expert's weights stream from their home exactly once per block. The activation tile is read straight into the A fragments. Activations and weights are multiplied as bf16 (it keeps the range of fp32; fp16 overflows on real expert activations) and accumulated in fp32; GATE_UP fuses mg_moe_gate_act.
+// S: slab trait of the weight format. x: f32 activations (gate/up: [nTok, inDim] hidden rows; down: [nTok*topK, inDim] activations); table: [units] u64 device addresses of expert units (gate | up | down matrices back to back, gate and up of matBytes each; UP: up | down); counts: [EXPERTS] i32 pairs per expert; pairs: [EXPERTS, nTok] i32 pair ids per expert; active: [EXPERTS] i32 active expert list; nActive: [1] i32 active expert count; out: f32 [nTok*topK, outDim] write; nTok: token count; inDim: input width, whole blocks of the format; outDim: output width; topK: experts per token; matBytes: bytes of one gate or up matrix; beta, linBeta: as mg_moe_chunk_op.
 // Launch: 3D, (ceil(outDim / 64), ceil(maxPairs / 128), maxActive), 256 threads; gfx12 only.
-template <bool GATEUP, typename XT, typename OT>
-__device__ __forceinline__ void mg_moe_wmma2_op(
-    const XT* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
-    const int* nActive, OT* out, unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK, unsigned matBytes,
-    float beta, float linBeta
+template <typename S, mg_moe_kind KIND>
+__device__ __forceinline__ void mg_moe_tile_op(
+    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
+    const int* nActive, float* out, unsigned nTok, unsigned inDim, unsigned outDim, unsigned topK, unsigned matBytes, float beta, float linBeta
 ) {
+    constexpr bool GATEUP = KIND == MG_MOE_GATE_UP;
+    constexpr int PIECES = (S::BYTES + 15) / 16;  // 16-byte pieces of a staged row
+    constexpr int STRIDE = (PIECES | 1) * 16;     // bytes between staged rows, an odd number of pieces against bank conflicts
     const int ae = (int)blockIdx.z;
     if (ae >= *nActive) return;
     const int e = active[ae];
     const int n = counts[e];
-    const int m0 = (int)blockIdx.y * MG_MOE2_BM;
+    const int m0 = (int)blockIdx.y * MG_MOE_TILE_PAIRS;
     if (m0 >= n) return;
     const int n0 = (int)blockIdx.x * 64;
-    __shared__ uint4 rawG[64 * MG_MOE_RAW_STRIDE];
-    __shared__ uint4 rawU[GATEUP ? 64 * MG_MOE_RAW_STRIDE : 1];
+    __shared__ uint4 rawG[64 * STRIDE / 16];
+    __shared__ uint4 rawU[GATEUP ? 64 * STRIDE / 16 : 1];
     const unsigned lid = threadIdx.x;
     const int lane = (int)(lid & 31u);
     const int wave = (int)(lid >> 5);
     const unsigned char* unit = (const unsigned char*)table[e];
-    const unsigned char* wg = GATEUP ? unit : (unit + 2ull * matBytes);
+    const unsigned char* wg = KIND != MG_MOE_DOWN ? unit : (unit + 2ull * matBytes);
     const unsigned char* wu = GATEUP ? (unit + matBytes) : nullptr;
-    const size_t rowStride = (size_t)(inDim / 32) * 20;
+    const int nSlabs = ((int)inDim + S::ELEMS - 1) / S::ELEMS;
+    const size_t rowStride = (size_t)inDim * S::BYTES / S::ELEMS;
     const int* myPairs = pairs + (size_t)e * nTok;
 
+    // A wave computes 16 pairs x 64 rows. A tile of up to 32 pairs, the usual one where a layer has many experts, would leave
+    // six waves idle: there a wave computes 16 pairs x 16 rows, and the loops over the row fragments do the first alone.
+    const bool spread = n - m0 <= 32;
+    const int mf = spread ? (wave & 1) : wave, nf0 = spread ? (wave >> 1) : 0;
+    const bool busy = m0 + mf * 16 < n;  // a wave without pairs only helps to load the weights
+
     // this lane's A-fragment row (rows past the expert's pair count reuse its last pair: finite data, never stored)
-    const int rA = m0 + wave * 16 + (lane & 15);
+    const int rA = m0 + mf * 16 + (lane & 15);
     const int pA = myPairs[rA < n ? rA : n - 1];
-    const XT* xr = x + (GATEUP ? (size_t)(pA / (int)topK) : (size_t)pA) * (size_t)inDim;
+    const float* xr = x + (KIND != MG_MOE_DOWN ? (size_t)(pA / (int)topK) : (size_t)pA) * (size_t)inDim;
 
     mg_v8f accG[4], accU[4];
 #pragma unroll
@@ -895,106 +1078,128 @@ __device__ __forceinline__ void mg_moe_wmma2_op(
         accG[i] = (mg_v8f){0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
         accU[i] = accG[i];
     }
-    const int nSlabs = (int)inDim / 256;
-    uint4 pg[3], pu[3];
-    auto loadSlab = [&](int slab) {
+    constexpr int FETCHES = (64 * PIECES + 255) / 256;
+    uint4 pg[FETCHES], pu[FETCHES];
+    auto loadPieces = [&](int slab, auto piece) {
 #pragma unroll
-        for (int j = 0; j < 3; j++) {
-            const int c = (int)lid + j * 256;
+        for (int j = 0; j < FETCHES; j++) {
+            const int c = (int)lid + j * 256, row = c / PIECES;
             pg[j] = make_uint4(0u, 0u, 0u, 0u);
             pu[j] = pg[j];
-            if (c < 640) {
-                const int row = c / 10, w = c - row * 10;
-                if (n0 + row < (int)outDim) {
-                    const size_t off = (size_t)(n0 + row) * rowStride + (size_t)slab * 160 + (size_t)w * 16;
-                    pg[j] = *(const uint4*)(wg + off);
-                    if (GATEUP) pu[j] = *(const uint4*)(wu + off);
-                }
+            if (row < 64 && n0 + row < (int)outDim) {
+                const size_t off = (size_t)(n0 + row) * rowStride;
+                pg[j] = piece(wg + off, slab, c - row * PIECES);
+                if (GATEUP) pu[j] = piece(wu + off, slab, c - row * PIECES);
             }
         }
     };
-    loadSlab(0);
+    auto loadSlab = [&](int slab) {
+        if ((int)inDim % S::ELEMS == 0) {
+            loadPieces(slab, [](const unsigned char* row, int s, int i) { return mg_moe_piece<S::BYTES>(row + (size_t)s * S::BYTES, i); });
+        } else {
+            loadPieces(slab, [&](const unsigned char* row, int s, int i) { return mg_moe_row_piece<S::BYTES, S::BYTES * 32 / S::ELEMS % 2 != 0>(row, s, i, (int)rowStride); });
+        }
+    };
     for (int slab = 0; slab < nSlabs; slab++) {
+        loadSlab(slab);
         __syncthreads();
 #pragma unroll
-        for (int j = 0; j < 3; j++) {
-            const int c = (int)lid + j * 256;
-            if (c < 640) {
-                const int row = c / 10, w = c - row * 10;
-                rawG[row * MG_MOE_RAW_STRIDE + w] = pg[j];
-                if (GATEUP) rawU[row * MG_MOE_RAW_STRIDE + w] = pu[j];
+        for (int j = 0; j < FETCHES; j++) {
+            const int c = (int)lid + j * 256, row = c / PIECES;
+            if (row < 64) {
+                rawG[row * (STRIDE / 16) + c - row * PIECES] = pg[j];
+                if (GATEUP) rawU[row * (STRIDE / 16) + c - row * PIECES] = pu[j];
             }
         }
-        if (slab + 1 < nSlabs) loadSlab(slab + 1);
         __syncthreads();
-        const unsigned char* bG = (const unsigned char*)rawG + (size_t)(lane & 15) * (MG_MOE_RAW_STRIDE * 16);
-        const unsigned char* bU = GATEUP ? ((const unsigned char*)rawU + (size_t)(lane & 15) * (MG_MOE_RAW_STRIDE * 16)) : nullptr;
+        if (!busy) continue;
+        const unsigned char* bG = (const unsigned char*)rawG + (nf0 * 16 + (lane & 15)) * STRIDE;
+        const unsigned char* bU = (const unsigned char*)rawU + (GATEUP ? (nf0 * 16 + (lane & 15)) * STRIDE : 0);
+        // not unrolled: the scheduler would hoist decoded fragments until the registers spill
+        const int kEnd = min(S::ELEMS, (int)inDim - slab * S::ELEMS);
+#pragma nounroll
+        for (int k0 = 0; k0 < kEnd; k0 += 16) {
+            const int k = k0 + (lane >> 4) * 8;
+            const mg_v8bf a = mg_moe_load_a(xr + (size_t)slab * S::ELEMS + (size_t)k);
 #pragma unroll
-        for (int blk = 0; blk < 8; blk++) {
-#pragma unroll
-            for (int ks = 0; ks < 2; ks++) {
-                const int kOff = ks * 16 + (lane >> 4) * 8;
-                const mg_v8bf a = mg_moe2_loadA(xr + (size_t)slab * 256 + (size_t)blk * 32 + (size_t)kOff);
-#pragma unroll
-                for (int nf = 0; nf < 4; nf++) {
-                    const size_t rowOff = (size_t)nf * 16 * (MG_MOE_RAW_STRIDE * 16) + (size_t)blk * 20;
-                    accG[nf] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, mg_moe_dequant8(bG + rowOff, kOff), accG[nf]);
-                    if (GATEUP) accU[nf] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, mg_moe_dequant8(bU + rowOff, kOff), accU[nf]);
+            for (int nf = 0; nf < 4; nf++) {
+                if (nf == 0 || !spread) {
+                    accG[nf] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, mg_moe_load_b<S>(bG + nf * 16 * STRIDE, k), accG[nf]);
+                    if (GATEUP) accU[nf] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, mg_moe_load_b<S>(bU + nf * 16 * STRIDE, k), accU[nf]);
                 }
             }
         }
     }
 #pragma unroll
     for (int i = 0; i < 8; i++) {
-        const int r = m0 + wave * 16 + (lane >> 4) * 8 + i;
+        const int r = m0 + mf * 16 + (lane >> 4) * 8 + i;
         if (r >= n) continue;
         const int p = myPairs[r];
 #pragma unroll
         for (int nf = 0; nf < 4; nf++) {
-            const int col = n0 + nf * 16 + (lane & 15);
-            if (col >= (int)outDim) continue;
+            const int col = n0 + (nf0 + nf) * 16 + (lane & 15);
+            if (col >= (int)outDim || (nf > 0 && spread)) continue;
             const float g = accG[nf][i];
-            mg_moe2_store(out, (size_t)p * (size_t)outDim + (size_t)col, GATEUP ? mg_moe_gate_act(g, accU[nf][i], beta, linBeta) : g);
+            out[(size_t)p * (size_t)outDim + (size_t)col] = GATEUP ? mg_moe_gate_act(g, accU[nf][i], beta, linBeta) : KIND == MG_MOE_UP ? mg_moe_act_up(g, beta) : g;
         }
     }
 }
 #endif
 
-// Prefill v2 gate/up expert GEMM (ICB only); fp32 hidden rows in, bf16 activations out; see mg_moe_wmma2_op.
-// x: [nTok, inDim] f32 read; table, counts, pairs, active, nActive: as moe_gate_up_q4_1_kernel; out: [nTok*topK, outDim] bf16 write; pNTok, pIn, pOut, pTopK, pMat: nTok, inDim, outDim, topK, matBytes.
-// Launch: 3D, (ceil(outDim / 64), ceil(maxPairs / 128), maxActive), 256 threads.
-extern "C" __global__ void moe_gate_up_wmma_bf16_q4_1_icb_kernel(
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
-    const int* nActive, __bf16* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,
-    const unsigned* pTopK, const unsigned* pMat) {
+// Runs its argument where the matrix units exist; elsewhere the wmma kernels are empty (the driver does not report MoEWMMA there).
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    mg_moe_wmma2_op<true, float, __bf16>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f);
+#define MG_MOE_WMMA_RUN(...) __VA_ARGS__;
+#else
+#define MG_MOE_WMMA_RUN(...)
 #endif
+
+// Buffers and scalars every ICB expert kernel starts with. core/engine/compile binds every argument as a device pointer, so scalars are const T* p<Name>.
+#define MG_MOE_ICB_ARGS                                                                                      \
+    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active, \
+    const int* nActive, float* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,        \
+    const unsigned* pTopK, const unsigned* pMat
+
+// Instantiates the ICB expert kernels of weight format FMT (GEMV traits TRAITS, slab trait SLAB): moe_gate_up_<FMT> (SwiGLU), moe_gate_up_situ_<FMT> (SiTU), moe_up_<FMT> (experts without a gate) and moe_down_<FMT>, and their prefill forms moe_*_wmma_<FMT>, see mg_moe_expert_entry and mg_moe_tile_op.
+// Arguments of each kernel: x, table, counts, pairs, active, nActive, out: as mg_moe_expert_entry; pNTok, pIn, pOut, pTopK, pMat: nTok, inDim, outDim, topK, matBytes (up: not read); situ: pBeta, pLinBeta, as mg_moe_gate_act; up: pBound, as mg_moe_act_up.
+// Launch: 2D, (ceil(outDim / 4), maxActive), 64 threads; wmma: 3D, (ceil(outDim / 64), ceil(maxPairs / 128), maxActive), 256 threads.
+#define MG_MOE_DEFINE_EXPERT_KERNELS(FMT, TRAITS, SLAB)                                                        \
+extern "C" __global__ void moe_gate_up_##FMT##_icb_kernel(MG_MOE_ICB_ARGS) {                                   \
+    mg_moe_expert_entry<TRAITS, 2, MG_MOE_GATE_UP>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f); \
+}                                                                                                              \
+extern "C" __global__ void moe_gate_up_situ_##FMT##_icb_kernel(MG_MOE_ICB_ARGS, const float* pBeta, const float* pLinBeta) { \
+    mg_moe_expert_entry<TRAITS, 2, MG_MOE_GATE_UP>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, *pBeta, *pLinBeta); \
+}                                                                                                              \
+extern "C" __global__ void moe_up_##FMT##_icb_kernel(MG_MOE_ICB_ARGS, const float* pBound) {                   \
+    mg_moe_expert_entry<TRAITS, 2, MG_MOE_UP>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, *pBound, 0.0f); \
+}                                                                                                              \
+extern "C" __global__ void moe_down_##FMT##_icb_kernel(MG_MOE_ICB_ARGS) {                                      \
+    mg_moe_expert_entry<TRAITS, 2, MG_MOE_DOWN>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f); \
+}                                                                                                              \
+extern "C" __global__ __launch_bounds__(256) void moe_gate_up_wmma_##FMT##_icb_kernel(MG_MOE_ICB_ARGS) {       \
+    MG_MOE_WMMA_RUN(mg_moe_tile_op<SLAB, MG_MOE_GATE_UP>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f)) \
+}                                                                                                              \
+extern "C" __global__ __launch_bounds__(256) void moe_gate_up_situ_wmma_##FMT##_icb_kernel(MG_MOE_ICB_ARGS, const float* pBeta, const float* pLinBeta) { \
+    MG_MOE_WMMA_RUN(mg_moe_tile_op<SLAB, MG_MOE_GATE_UP>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, *pBeta, *pLinBeta)) \
+}                                                                                                              \
+extern "C" __global__ __launch_bounds__(256) void moe_up_wmma_##FMT##_icb_kernel(MG_MOE_ICB_ARGS, const float* pBound) { \
+    MG_MOE_WMMA_RUN(mg_moe_tile_op<SLAB, MG_MOE_UP>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, *pBound, 0.0f)) \
+}                                                                                                              \
+extern "C" __global__ __launch_bounds__(256) void moe_down_wmma_##FMT##_icb_kernel(MG_MOE_ICB_ARGS) {          \
+    MG_MOE_WMMA_RUN(mg_moe_tile_op<SLAB, MG_MOE_DOWN>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f)) \
 }
 
-// Prefill v2 gate/up expert GEMM with the SiTU activation (ICB only); fp32 hidden rows in, bf16 activations out; see mg_moe_wmma2_op.
-// x, table, counts, pairs, active, nActive, out: as moe_gate_up_wmma_bf16_q4_1_icb_kernel; pNTok, pIn, pOut, pTopK, pMat: nTok, inDim, outDim, topK, matBytes; pBeta, pLinBeta: SiTU caps.
-// Launch: 3D, (ceil(outDim / 64), ceil(maxPairs / 128), maxActive), 256 threads.
-extern "C" __global__ void moe_gate_up_situ_wmma_bf16_q4_1_icb_kernel(
-    const float* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
-    const int* nActive, __bf16* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,
-    const unsigned* pTopK, const unsigned* pMat, const float* pBeta, const float* pLinBeta) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
-    mg_moe_wmma2_op<true, float, __bf16>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, *pBeta, *pLinBeta);
-#endif
-}
-
-// Prefill v2 down expert GEMM (ICB only); bf16 activations in, fp32 output; see mg_moe_wmma2_op.
-// x: [nTok*topK, inDim] bf16 read; table, counts, pairs, active, nActive: as moe_down_q4_1_kernel; out: [nTok*topK, outDim] f32 write; pNTok, pIn, pOut, pTopK, pMat: nTok, inDim, outDim, topK, matBytes.
-// Launch: 3D, (ceil(outDim / 64), ceil(maxPairs / 128), maxActive), 256 threads.
-extern "C" __global__ void moe_down_wmma_bf16_q4_1_icb_kernel(
-    const __bf16* x, const unsigned long long* table, const int* counts, const int* pairs, const int* active,
-    const int* nActive, float* out, const unsigned* pNTok, const unsigned* pIn, const unsigned* pOut,
-    const unsigned* pTopK, const unsigned* pMat) {
-#if defined(__gfx1200__) || defined(__gfx1201__)
-    mg_moe_wmma2_op<false, __bf16, float>(x, table, counts, pairs, active, nActive, out, *pNTok, *pIn, *pOut, *pTopK, *pMat, 0.0f, 0.0f);
-#endif
-}
+MG_MOE_DEFINE_EXPERT_KERNELS(q4_0, mg_gemv_q4_0, mg_moe_slab_q4_0)
+MG_MOE_DEFINE_EXPERT_KERNELS(q4_1, mg_gemv_q4_1, mg_moe_slab_q4_1)
+MG_MOE_DEFINE_EXPERT_KERNELS(q8_0, mg_gemv_q8_0, mg_moe_slab_q8_0)
+MG_MOE_DEFINE_EXPERT_KERNELS(q4_K, mg_gemv_q4_K, mg_moe_slab_q4_K)
+MG_MOE_DEFINE_EXPERT_KERNELS(q5_K, mg_gemv_q5_K, mg_moe_slab_q5_K)
+MG_MOE_DEFINE_EXPERT_KERNELS(q6_K, mg_gemv_q6_K, mg_moe_slab_q6_K)
+MG_MOE_DEFINE_EXPERT_KERNELS(pq2_0, mg_gemv_pq2_0, mg_moe_slab_pq2_0)
+MG_MOE_DEFINE_EXPERT_KERNELS(plain_p5_1, mg_gemv_p5_1, mg_moe_slab_p5_1)
+MG_MOE_DEFINE_EXPERT_KERNELS(fp8b, mg_gemv_fp8b, mg_moe_slab_fp8b)
+MG_MOE_DEFINE_EXPERT_KERNELS(mxfp4, mg_gemv_mxfp4, mg_moe_slab_mxfp4)
+MG_MOE_DEFINE_EXPERT_KERNELS(f16, mg_gemv_f16<false>, mg_moe_slab_f16)
+MG_MOE_DEFINE_EXPERT_KERNELS(bf16, mg_gemv_f16<true>, mg_moe_slab_bf16)
 
 // Combines expert outputs: out[t,h] = hidden[t,h] + (hasShared ? shared[t,h] : 0) + sum_k wts[t*topK+k] * y[(t*topK+k)*H + h].
 // y: [nTok*topK, H] f32 read; wts: [nTok*topK] f32 read; shared: [nTok, H] f32 read (used when hasShared); hidden: [nTok, H] f32 read; out: [nTok, H] f32 write; nTok: token count; H: hidden width; topK: experts per token; hasShared: nonzero adds the shared-expert output.

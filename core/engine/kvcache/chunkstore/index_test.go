@@ -365,10 +365,10 @@ func TestIndex_checkpoint(t *testing.T) {
 		for i := byte(1); i <= 5; i++ {
 			ix.put(entryN(i))
 		}
-		before, err := os.Stat(filepath.Join(dir, walName))
-		require.NoError(t, err)
-		_ = before
 		require.NoError(t, ix.checkpoint())
+		after, err := os.Stat(filepath.Join(dir, walName))
+		require.NoError(t, err)
+		assert.Equal(t, int64(9), after.Size(), "one record")
 		assert.FileExists(t, filepath.Join(dir, snapName))
 		assert.Zero(t, ix.walN-1, "only the open marker is left in the log")
 	})

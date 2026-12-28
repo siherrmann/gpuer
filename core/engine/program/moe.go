@@ -1,5 +1,7 @@
 package program
 
+import "github.com/siherrmann/gpuer/backend"
+
 // Mixture-of-experts ops (see platform/*/shaders/moe.hip for the kernels and the layout contract).
 //
 // A routed layer is emitted as   router GEMV -> OP_MOE_ROUTE -> OP_MOE_GATE_UP -> OP_MOE_DOWN -> OP_MOE_COMBINE
@@ -14,15 +16,19 @@ const (
 	OP_MOE_ROUTE VMOpCode = 67
 	// OP_MOE_GATE_UP: per active expert, gate/up GEMV with SwiGLU fused. InAOffset = hidden rows [nTok, DimM=inDim],
 	// OutOffset = activations [nTok*topK, DimN=outDim], AuxOffset = scratch block, DimK = nTok, Flags = weight quant,
-	// Pad[0] = topK, Pad[1] = matBytes (one matrix), Pad[2] = layer index (table row), Pad[3] = experts per layer.
+	// Pad[0] = topK, Pad[1] = matBytes (the gate or the up matrix), Pad[2] = layer index (table row), Pad[3] = experts per layer.
 	OP_MOE_GATE_UP VMOpCode = 68
 	// OP_MOE_DOWN: per active expert, down GEMV; same field use as OP_MOE_GATE_UP (InAOffset = activations of the
-	// pairs, OutOffset = y [nTok*topK, DimN=outDim]).
+	// pairs, OutOffset = y [nTok*topK, DimN=outDim]). The down matrix lies 2*Pad[1] behind the unit address, so its
+	// format may be another one than that of gate and up.
 	OP_MOE_DOWN VMOpCode = 69
 	// OP_MOE_COMBINE: out = hidden + shared + sum_k w_k * y_k. InAOffset = y, InBOffset = shared (used when
 	// Flags&MOE_COMBINE_SHARED), IndexOffset = hidden, OutOffset = out, AuxOffset = scratch block,
 	// DimM = nTok, DimN = hidden dim, DimK = topK.
 	OP_MOE_COMBINE VMOpCode = 70
+	// OP_MOE_UP: OP_MOE_GATE_UP for experts without a gate matrix (unit = up | down): the same fields (Pad[1] is unread),
+	// ScalarParam1 = bound of the activation max(0, bound*tanh(up/bound))^2.
+	OP_MOE_UP VMOpCode = 100
 
 	MOE_ROUTE_SIGMOID = uint32(1) // scores are sigmoid(logit); otherwise softmax over the experts
 	MOE_ROUTE_RENORM  = uint32(2) // renormalise the selected scores to sum to 1
@@ -31,8 +37,10 @@ const (
 	// InAOffset before routing.
 	MOE_ROUTE_FUSED_LOGITS = uint32(4)
 	MOE_COMBINE_SHARED     = uint32(1) // add the shared-expert output
-	MoEMaxExperts          = 256
-	moeScratchAlignment    = 64
+	// MoEMaxExperts is the number of experts the scratch block has room for (backend.MoECaps.MaxExperts of a platform
+	// may be less).
+	MoEMaxExperts       = 512
+	moeScratchAlignment = 64
 )
 
 // MoEScratch is the float-offset layout of the routing scratch block (all int32/float32, 4 bytes each).
@@ -42,7 +50,7 @@ type MoEScratch struct {
 }
 
 // MoEScratchLayout lays out the routing scratch for nTok tokens and topK experts per token:
-// ids[nTok*topK] | wts[nTok*topK] | counts[256] | pairs[256*nTok] | active[256] | nActive[1].
+// ids[nTok*topK] | wts[nTok*topK] | counts[MoEMaxExperts] | pairs[MoEMaxExperts*nTok] | active[MoEMaxExperts] | nActive[1].
 func MoEScratchLayout(nTok, topK int) MoEScratch {
 	up := func(v uint64) uint64 {
 		return (v + moeScratchAlignment - 1) / moeScratchAlignment * moeScratchAlignment
@@ -75,8 +83,9 @@ func (b *ProgramBuilder) MoERoute(logitsOffset, scratchOffset uint64, nTok, nExp
 	return b
 }
 
-// MoEGateUp emits OP_MOE_GATE_UP. quant is QUANT_Q_4_1 (units of three matBytes matrices) or QUANT_MOE_TIER (tiered
-// units, whose header places the matrices; matBytes is then unread).
+// MoEGateUp emits OP_MOE_GATE_UP. quant is the format of the gate and up matrices: one of plain units (MoEQuant), whose
+// matrices lie back to back, matBytes being the size of the gate or the up matrix, or QUANT_MOE_TIER (tiered units, whose
+// header places the matrices; matBytes is then unread).
 func (b *ProgramBuilder) MoEGateUp(xOffset, actOffset, scratchOffset uint64, nTok, inDim, outDim, topK int, matBytes uint32, layer, expertsPerLayer int, quant VMQuantType) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_MOE_GATE_UP), InAOffset: xOffset, OutOffset: actOffset, AuxOffset: scratchOffset,
@@ -86,7 +95,9 @@ func (b *ProgramBuilder) MoEGateUp(xOffset, actOffset, scratchOffset uint64, nTo
 	return b
 }
 
-// MoEDown emits OP_MOE_DOWN; quant as MoEGateUp.
+// MoEDown emits OP_MOE_DOWN. quant is the format of the down matrix, which may differ from that of gate and up in plain
+// units; matBytes is that of MoEGateUp (the down matrix lies 2*matBytes into the unit), or half the size of the up matrix
+// behind MoEUp.
 func (b *ProgramBuilder) MoEDown(actOffset, yOffset, scratchOffset uint64, nTok, inDim, outDim, topK int, matBytes uint32, layer, expertsPerLayer int, quant VMQuantType) *ProgramBuilder {
 	b.bytecode = append(b.bytecode, VMMicroOp{
 		OpCode: uint32(OP_MOE_DOWN), InAOffset: actOffset, OutOffset: yOffset, AuxOffset: scratchOffset,
@@ -119,4 +130,38 @@ func (b *ProgramBuilder) MoERouteFromHidden(hiddenOffset, routerWeightOffset, lo
 		Pad: [8]uint32{uint32(layer), uint32(hidden)},
 	})
 	return b
+}
+
+// MoEUp emits OP_MOE_UP, the up product of experts without a gate: act = max(0, bound*tanh(up/bound))^2. The down
+// product is MoEDown with half the size of the up matrix as matBytes, which puts it right behind the up matrix.
+func (b *ProgramBuilder) MoEUp(xOffset, actOffset, scratchOffset uint64, nTok, inDim, outDim, topK, layer, expertsPerLayer int, quant VMQuantType, bound float32) *ProgramBuilder {
+	b.MoEGateUp(xOffset, actOffset, scratchOffset, nTok, inDim, outDim, topK, 0, layer, expertsPerLayer, quant)
+	op := &b.bytecode[len(b.bytecode)-1]
+	op.OpCode, op.ScalarParam1 = uint32(OP_MOE_UP), bound
+	return b
+}
+
+// moeQuants are the backend formats of plain expert units (backend.MoEFormats) as the expert ops take them.
+var moeQuants = map[VMQuantType]backend.QuantType{
+	QUANT_Q_4_0: backend.QUANT_Q_4_0, QUANT_Q_4_1: backend.QUANT_Q_4_1, QUANT_Q_8_0: backend.QUANT_Q_8_0,
+	QUANT_Q_4_K: backend.QUANT_Q_4_K, QUANT_Q_5_K: backend.QUANT_Q_5_K, QUANT_Q_6_K: backend.QUANT_Q_6_K,
+	QUANT_PQ_2_0: backend.QUANT_PQ_2_0, QUANT_P_5_1: backend.QUANT_P_5_1, QUANT_FP_8_B: backend.QUANT_FP_8_B,
+	QUANT_MX_FP_4: backend.QUANT_MX_FP_4, QUANT_FP_16: backend.QUANT_FP_16, QUANT_BF_16: backend.QUANT_BF_16,
+}
+
+// MoEFormat is the backend format of plain expert units that quant names. ok is false for any other quant, QUANT_MOE_TIER
+// included.
+func MoEFormat(quant VMQuantType) (qt backend.QuantType, ok bool) {
+	qt, ok = moeQuants[quant]
+	return qt, ok
+}
+
+// MoEQuant is the inverse of MoEFormat: what MoEGateUp, MoEUp and MoEDown take for matrices of format qt.
+func MoEQuant(qt backend.QuantType) (quant VMQuantType, ok bool) {
+	for q, f := range moeQuants {
+		if f == qt {
+			return q, true
+		}
+	}
+	return 0, false
 }

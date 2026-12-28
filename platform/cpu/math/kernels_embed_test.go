@@ -296,7 +296,7 @@ func TestEagerQuantToBackend(t *testing.T) {
 	}{
 		{0, backend.QUANT_Q_4_0}, {1, backend.QUANT_Q_8_0}, {2, backend.QUANT_FP_8}, {3, backend.QUANT_FP_32},
 		{4, backend.QUANT_FP_16}, {12, backend.QUANT_Q_4_K}, {13, backend.QUANT_Q_5_K}, {14, backend.QUANT_Q_6_K},
-		{30, backend.QUANT_BF_16}, {int(backend.QUANT_PQ_2_0), backend.QUANT_PQ_2_0}, {99, backend.QUANT_FP_32}, {-1, backend.QUANT_FP_32},
+		{30, backend.QUANT_BF_16}, {int(backend.QUANT_Q_4_1), backend.QUANT_Q_4_1}, {int(backend.QUANT_PQ_2_0), backend.QUANT_PQ_2_0}, {99, backend.QUANT_FP_32}, {-1, backend.QUANT_FP_32},
 	}
 	for _, c := range cases {
 		t.Run(fmt.Sprint(c.code), func(t *testing.T) {
@@ -311,7 +311,7 @@ func TestEmbedBlock(t *testing.T) {
 		qt          backend.QuantType
 		elems, size int
 	}{
-		{backend.QUANT_Q_4_0, 32, 18}, {backend.QUANT_Q_8_0, 32, 34}, {backend.QUANT_Q_4_K, 256, 144},
+		{backend.QUANT_Q_4_0, 32, 18}, {backend.QUANT_Q_4_1, 32, 20}, {backend.QUANT_Q_8_0, 32, 34}, {backend.QUANT_Q_4_K, 256, 144},
 		{backend.QUANT_Q_5_K, 256, 176}, {backend.QUANT_Q_6_K, 256, 210}, {backend.QUANT_PQ_2_0, 128, 34},
 		{backend.QUANT_FP_32, 0, 0}, {backend.QUANT_FP_16, 0, 0}, {backend.QUANT_BF_16, 0, 0}, {backend.QUANT_FP_8, 0, 0},
 	}
@@ -329,6 +329,7 @@ func TestEmbedRowKernelBytes(t *testing.T) {
 	t.Run("block formats round up to whole blocks", func(t *testing.T) {
 		assert.Equal(t, 36, embedRowKernelBytes(backend.QUANT_Q_4_0, 64))
 		assert.Equal(t, 36, embedRowKernelBytes(backend.QUANT_Q_4_0, 33))
+		assert.Equal(t, 40, embedRowKernelBytes(backend.QUANT_Q_4_1, 33))
 		assert.Equal(t, 34, embedRowKernelBytes(backend.QUANT_Q_8_0, 1))
 		assert.Equal(t, 144, embedRowKernelBytes(backend.QUANT_Q_4_K, 256))
 		assert.Equal(t, 2*210, embedRowKernelBytes(backend.QUANT_Q_6_K, 257))

@@ -425,6 +425,15 @@ func TestHot_Lookup(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("the continuations survive an eviction", func(t *testing.T) {
+		h := NewHot(8)
+		h.Append(1, 2, 3, 4, 5, 1, 2)
+		res := h.Lookup([]uint32{1, 2}, 2, 8, 3, 512)
+		h.Append(6, 7, 8, 9)
+		require.Positive(t, h.Rebuilds())
+		assert.Equal(t, [][]uint32{{3, 4, 5}}, res.Conts)
+	})
 }
 
 func TestU64tbl_reset(t *testing.T) {

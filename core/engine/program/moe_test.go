@@ -3,6 +3,7 @@ package program
 import (
 	"testing"
 
+	"github.com/siherrmann/gpuer/backend"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,5 +123,48 @@ func TestProgramBuilder_MoERouteFromHidden(t *testing.T) {
 		prog, err := NewProgramBuilder().MoERouteFromHidden(1, 2, 3, 4, 5, 128, 2304, 8, 0, 1, 0).Build()
 		require.NoError(t, err)
 		assert.Equal(t, 1, prog.Len())
+	})
+}
+
+func TestProgramBuilder_MoEUp(t *testing.T) {
+	t.Run("is the gate/up op under its own opcode with the bound", func(t *testing.T) {
+		want := only(t, NewProgramBuilder().MoEGateUp(1, 2, 3, 4, 2304, 576, 8, 0, 5, 128, QUANT_MX_FP_4))
+		want.OpCode, want.ScalarParam1 = uint32(OP_MOE_UP), 16
+		assert.Equal(t, want, only(t, NewProgramBuilder().MoEUp(1, 2, 3, 4, 2304, 576, 8, 5, 128, QUANT_MX_FP_4, 16)))
+	})
+}
+
+func TestMoEFormat(t *testing.T) {
+	t.Run("names a plain format", func(t *testing.T) {
+		qt, ok := MoEFormat(QUANT_FP_8_B)
+		assert.True(t, ok)
+		assert.Equal(t, backend.QUANT_FP_8_B, qt)
+	})
+
+	t.Run("tiered units and fp32 are no plain format", func(t *testing.T) {
+		for _, q := range []VMQuantType{QUANT_MOE_TIER, QUANT_FP_32, 200} {
+			_, ok := MoEFormat(q)
+			assert.Falsef(t, ok, "%d", q)
+		}
+	})
+}
+
+func TestMoEQuant(t *testing.T) {
+	t.Run("every expert format has its own quant, and back", func(t *testing.T) {
+		seen := map[VMQuantType]bool{}
+		for _, qt := range backend.MoEFormats {
+			q, ok := MoEQuant(qt)
+			require.Truef(t, ok, "%v", qt)
+			assert.Falsef(t, seen[q], "%v", qt)
+			seen[q] = true
+			back, ok := MoEFormat(q)
+			assert.True(t, ok)
+			assert.Equal(t, qt, back)
+		}
+	})
+
+	t.Run("a format without expert kernels has none", func(t *testing.T) {
+		_, ok := MoEQuant(backend.QUANT_T_3_2)
+		assert.False(t, ok)
 	})
 }

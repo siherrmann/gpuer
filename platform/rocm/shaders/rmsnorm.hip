@@ -9,16 +9,6 @@
 #define MG_RMSNORM_WIDE_TG    256
 #define MG_RMSNORM_WIDE_SIMDS 8
 
-// Sum of v across a 32-lane group via XOR shuffles; every lane receives the total.
-// v: per-lane partial value.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ float mg_norm_sum32(float v) {
-    for (int o = 16; o > 0; o >>= 1) {
-        v += __shfl_xor(v, o, 32);
-    }
-    return v;
-}
-
 // Inverse RMS scale rsqrt(mean(in^2) + eps) of one row, summed over a 32-lane group (4 floats per step, then the tail).
 // in: [hiddenDim] f32 read; hiddenDim: row length; eps: epsilon (<= 0 or NaN becomes 1e-6); lane: lane index 0..31.
 // Helper for one 32-lane group, no launch geometry; every lane receives the result.
@@ -42,7 +32,7 @@ __device__ __forceinline__ float mg_rmsnorm_inv_scale(
         float v = in[i];
         sumSq += v * v;
     }
-    sumSq = mg_norm_sum32(sumSq);
+    sumSq = mg_sum32(sumSq);
     return rsqrtf(sumSq / (float)hiddenDim + eps);
 }
 

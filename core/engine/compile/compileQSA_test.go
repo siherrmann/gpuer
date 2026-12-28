@@ -25,7 +25,7 @@ func TestKvPlane(t *testing.T) {
 
 func TestCompileQSAGroupKey(t *testing.T) {
 	op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
-		return b.QSAGroupKey(0, 4096, 64, 5, 4, 128, 64, 1e-6, 1e7, 0)
+		return b.QSAGroupKey(0, 4096, 64, 5, 4, 128, 1e-6, 0, program.RoPEConfig{Mode: program.RO_PE_LEADING, RotaryDim: 64, ThetaBase: 1e7})
 	})
 
 	t.Run("one 32-thread threadgroup per row with the rope and norm constants", func(t *testing.T) {
@@ -45,7 +45,10 @@ func TestCompileQSAGroupKey(t *testing.T) {
 		}
 		assert.Equal(t, float32(1e7), readConstF32(&pool, c.constOffsets[4]))
 		assert.Equal(t, float32(1e-6), readConstF32(&pool, c.constOffsets[5]))
-		assert.Len(t, c.trailingBufArgs, 1)
+		for k := 7; k < 10; k++ {
+			assert.Zero(t, readConstU32(&pool, c.constOffsets[k]), "no axes, const %d", k)
+		}
+		assert.Equal(t, []backend.DevicePtr{bufs.SeqPos, bufs.MRoPEBlockPositions}, c.trailingBufArgs)
 	})
 
 	t.Run("a quantized pool takes the kernel of its format", func(t *testing.T) {
@@ -63,6 +66,29 @@ func TestCompileQSAGroupKey(t *testing.T) {
 		var pool constPool
 		_, _, err := compileQSAGroupKey([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
 		require.Error(t, err)
+	})
+
+	axes := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
+		return b.QSAGroupKey(0, 4096, 64, 5, 4, 128, 1e-6, 0, program.RoPEConfig{Mode: program.RO_PE_LEADING, RotaryDim: 64, AxisPairs: [2]int{12, 11}, AxisRows: 5})
+	})
+	t.Run("three axes take their constants", func(t *testing.T) {
+		driver, bufs := newCompileTestBufs(t)
+		var pool constPool
+		cmds, _, err := compileQSAGroupKey([]program.VMMicroOp{axes}, 0, bufs, &pool, driver)
+		require.NoError(t, err)
+		for k, w := range []uint32{5, 11, 9} {
+			assert.Equal(t, w, readConstU32(&pool, cmds[0].constOffsets[7+k]), "const %d", 7+k)
+		}
+	})
+
+	t.Run("refuses three axes without the positions of the groups", func(t *testing.T) {
+		driver, bufs := newCompileTestBufs(t)
+		bufs.MRoPEBlockPositions = nil
+		var pool constPool
+		_, _, err := compileQSAGroupKey([]program.VMMicroOp{axes}, 0, bufs, &pool, driver)
+		require.ErrorContains(t, err, "MRoPEBlockPositions")
+		_, _, err = compileQSAGroupKey([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
+		require.NoError(t, err, "one position per row does not need them")
 	})
 }
 

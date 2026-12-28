@@ -8,16 +8,6 @@
 // Largest batch column count (M) of the batched GEMVs; larger batches are clamped.
 #define MG_KQUANT_GEMV_BATCH_MAXM 16
 
-// Sum across one 32-lane virtual simdgroup; the total is valid in lane 0.
-// v: per-lane partial value.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ float mg_kq_sum32(float v) {
-    for (int off = MG_KQUANT_SG / 2; off > 0; off >>= 1) {
-        v += __shfl_down(v, off, MG_KQUANT_SG);
-    }
-    return v;
-}
-
 // Sum of the four components of a float4.
 // a: input vector.
 // Per-thread helper, no launch geometry.
@@ -524,7 +514,7 @@ __device__ __forceinline__ void mg_gemv_unified(const float* x, const unsigned c
 
 #pragma unroll
     for (int r = 0; r < NR; ++r) {
-        float tot = mg_kq_sum32(acc[r]);
+        float tot = mg_sum32(acc[r]);
         int row = firstRow + r;
         if (lane == 0u && row < outDim) out[row] = residual ? (tot + residual[row]) : tot;
     }
@@ -574,7 +564,7 @@ __device__ __forceinline__ void mg_gemv_batched_unified(const float* x, const un
         int row = firstRow + r;
 #pragma unroll
         for (int m = 0; m < MROWS; ++m) {
-            float tot = mg_kq_sum32(acc[r][m]);
+            float tot = mg_sum32(acc[r][m]);
             if (lane == 0u && row < outDim && m < batchM) {
                 out[(size_t)m * (size_t)outDim + row] = tot;
             }
@@ -709,8 +699,8 @@ __device__ __forceinline__ void mg_gemv_gateup_entry(
     }
 #pragma unroll
     for (int r = 0; r < NR; ++r) {
-        float g = mg_kq_sum32(ag[r]);
-        float u = mg_kq_sum32(au[r]);
+        float g = mg_sum32(ag[r]);
+        float u = mg_sum32(au[r]);
         int row = firstRow + r;
         if (lane == 0u && row < (int)outDim) out[row] = u * (g / (1.0f + expf(-g)));
     }

@@ -28,16 +28,17 @@ type exception struct {
 // acceleratorOnly: kernel -> platforms that deliberately do not define it, with the reason (the Caps capability that gates it).
 var acceleratorOnly = map[string]exception{}
 
+// streamKernels is why a platform may lack the kernels of core/engine/program/streams.go: they have no base kernel,
+// CompileProgram refuses a program with those ops on a driver without the capability.
+const streamKernels = "StreamKernels capability of the cpu, rocm and cuda drivers; CompileProgram refuses the ops on a driver without it"
+
 // cpuMethodOnly: kernels the cpu platform has as a MathEngine method but not as a named registry kernel (known gap).
 var cpuMethodOnly = map[string]bool{}
 
 func init() {
 	add := func(n, reason string, platforms ...string) { acceleratorOnly[n] = exception{platforms, reason} }
 	for _, n := range []string{
-		"conv2d_wmma_kernel",                                        // Conv2DWMMA; conv2d_kernel is the base
-		"moe_gate_up_wmma_q4_1_kernel", "moe_down_wmma_q4_1_kernel", // MoEWMMA; moe_gate_up/down_q4_1_kernel cover prefill rows
-		"moe_gate_up_wmma_bf16_q4_1_kernel", "moe_down_wmma_bf16_q4_1_kernel", // MoEWMMA2
-		"moe_gate_up_situ_wmma_q4_1_kernel", "moe_gate_up_situ_wmma_bf16_q4_1_kernel", // MoEWMMA / MoEWMMA2 (SiTU); moe_gate_up_situ_q4_1_kernel is the base
+		"conv2d_wmma_kernel",           // Conv2DWMMA; conv2d_kernel is the base
 		"packed_gemm_f16_wmma_kernel",  // packed_gemm_f16_kernel is the base
 		"packed_deb_attn_tiled_kernel", // packed_deb_attn_wave_kernel is the base
 	} {
@@ -55,6 +56,17 @@ func init() {
 	} {
 		cpuMethodOnly[n] = true
 	}
+	for _, n := range backend.MoEExpertKernels(true) {
+		add(n, "MoEWMMA capability of the rocm and cuda drivers; the decode-form kernel of the same format (backend.MoEExpertKernel) covers prefill rows too", "cpu", "metal")
+	}
+	for _, n := range backend.MoEExpertKernels(false) {
+		if n != backend.KERNEL_MOE_GATE_UP_Q4_1 && n != backend.KERNEL_MOE_GATE_UP_SITU_Q4_1 && n != backend.KERNEL_MOE_DOWN_Q4_1 {
+			add(n, "backend.MoECaps: metal reads q4_1 and tiered expert units with a gate (backend.MoEBaseCaps)", "metal")
+		}
+	}
+	for _, n := range []string{backend.KERNEL_MOE_ROUTE_WIDE, backend.KERNEL_MOE_ROUTE_BIAS_WIDE} {
+		add(n, "backend.MoECaps: metal routes up to 256 experts a layer (backend.MoEBaseCaps)", "metal")
+	}
 	for _, n := range backend.MoEGroupedKernels() {
 		add(n, "MoEGroupedQ41 capability of the metal driver; rocm and cuda tile the same projections with their own moe_*_wmma_* family and cpu runs the decode-form moe_gate_up/down_q4_1_kernel", "cpu", "cuda", "rocm")
 	}
@@ -69,6 +81,13 @@ func init() {
 		}
 	}
 	add(backend.KERNEL_STFT_CUSTOM_WINDOW, "the optional backend.CustomWindowSTFT, which cpu does not implement (callers take its reference DFT)", "cpu")
+	for _, n := range []string{backend.KERNEL_CLAMPED_SQUARE_RELU, backend.KERNEL_STREAM_READ, backend.KERNEL_STREAM_WRITE, backend.KERNEL_DELTA_PRODUCT} {
+		add(n, streamKernels, "metal")
+	}
+	for _, f := range append([]string{""}, backend.KVQuantFormats...) {
+		add(backend.TokenSelectKernel(f), streamKernels, "metal")
+		add(backend.FlashAttentionMaskedKernel(f), streamKernels, "metal")
+	}
 	rocmOnly := backend.RocmOnlyTrainingKernels()
 	for _, n := range backend.TrainingKernelNames() {
 		if rocmOnly[n] {

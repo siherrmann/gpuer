@@ -92,7 +92,7 @@ func (o *Online) place(v int32) {
 		}
 	}
 	if best < 0 {
-		if old := o.pg[v]; old >= 0 && o.used[old]+s <= o.capB {
+		if old := o.pg[v]; old >= 0 && (o.used[old] == 0 || o.used[old]+s <= o.capB) { // a record larger than a page keeps the one it has to itself
 			best = old
 		} else {
 			if o.open < 0 || o.used[o.open]+s > o.capB {

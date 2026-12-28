@@ -621,4 +621,13 @@ func TestGraph_Remove(t *testing.T) {
 		assert.Equal(t, d.Edges(), g.Edges())
 		assert.LessOrEqual(t, maxRel, 1e-6)
 	})
+
+	t.Run("drops an edge only the neighbour still has", func(t *testing.T) {
+		g := star()
+		g.edges -= len(g.rows[0].to)
+		g.rows[0] = nil // as if the degree cap had evicted them
+		g.Remove(0)
+		assert.Zero(t, g.Weight(1, 0))
+		assert.Zero(t, g.Edges())
+	})
 }

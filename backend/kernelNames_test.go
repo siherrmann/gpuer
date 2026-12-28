@@ -183,6 +183,28 @@ func TestFlashDecodePartialQSAKernel(t *testing.T) {
 	})
 }
 
+func TestFlashAttentionMaskedKernel(t *testing.T) {
+	t.Run("is the fp32 kernel without a KV format", func(t *testing.T) {
+		assert.Equal(t, KERNEL_FLASH_ATTENTION_MASKED, FlashAttentionMaskedKernel(""))
+	})
+
+	t.Run("names the KV format when there is one", func(t *testing.T) {
+		assert.Equal(t, KERNEL_FLASH_ATTENTION_MASKED_Q8_0, FlashAttentionMaskedKernel(KV_QUANT_Q_8_0))
+		assert.Equal(t, KERNEL_FLASH_ATTENTION_MASKED_Q4_1, FlashAttentionMaskedKernel(KV_QUANT_Q_4_1))
+	})
+}
+
+func TestTokenSelectKernel(t *testing.T) {
+	t.Run("is the fp32 kernel without a KV format", func(t *testing.T) {
+		assert.Equal(t, KERNEL_TOKEN_SELECT, TokenSelectKernel(""))
+	})
+
+	t.Run("names the KV format when there is one", func(t *testing.T) {
+		assert.Equal(t, KERNEL_TOKEN_SELECT_Q8_0, TokenSelectKernel(KV_QUANT_Q_8_0))
+		assert.Equal(t, KERNEL_TOKEN_SELECT_Q4_1, TokenSelectKernel(KV_QUANT_Q_4_1))
+	})
+}
+
 func TestQSAGroupKeyKernel(t *testing.T) {
 	t.Run("is the fp32 kernel without a KV format", func(t *testing.T) {
 		assert.Equal(t, KERNEL_QSA_GROUP_KEY, QSAGroupKeyKernel(""))

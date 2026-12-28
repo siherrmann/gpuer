@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/engine/program"
 	"github.com/siherrmann/gpuer/platform/cpu"
 	"github.com/stretchr/testify/assert"
@@ -139,6 +140,81 @@ func TestRopePairwise(t *testing.T) {
 		assert.ErrorContains(t, err, "q holds")
 	})
 
+}
+
+func TestRopeLeading(t *testing.T) {
+	const nHeads, nKV, hd, rows, theta = 4, 2, 64, 5, 10000.0
+	q, k := kaRand(1, rows*nHeads*hd, -2, 2), kaRand(2, rows*nKV*hd, -2, 2)
+	state := make([]uint32, 16)
+	state[0], state[1], state[3] = 40, 4096, rows
+	// ref rotates the first rot dims of vec, frequency i at pos(i).
+	ref := func(vec []float32, rot int, pos func(i int) int32) []float64 {
+		out := make([]float64, len(vec))
+		for i, v := range vec {
+			out[i] = float64(v)
+		}
+		for i := range rot / 2 {
+			s, c := math.Sincos(float64(pos(i)) / math.Pow(theta, float64(2*i)/float64(rot)))
+			x, y := float64(vec[i]), float64(vec[i+rot/2])
+			out[i], out[i+rot/2] = x*c-y*s, x*s+y*c
+		}
+		return out
+	}
+	run := func(t *testing.T, rot int, batched, stride, pairsH, pairsW int, positions []int32, pos func(r, i int) int32) {
+		gq, gk := kaCopy(q), kaCopy(k)
+		args := []any{f32Ptr(gq), f32Ptr(gk), u32Ptr(state), nHeads, nKV, hd, rot, float32(theta), batched, stride, pairsH, pairsW}
+		if positions != nil {
+			args = append(args, i32Ptr(positions))
+		}
+		require.NoError(t, callKernel(t, backend.KERNEL_ROPE_LEADING, g1x1, g1x1, args...))
+		for r := range rows {
+			at := func(i int) int32 { return pos(r, i) }
+			for h := r * nHeads; h < (r+1)*nHeads; h++ {
+				kaClose(t, "q", gq[h*hd:(h+1)*hd], ref(q[h*hd:(h+1)*hd], rot, at), 2e-5)
+			}
+			for h := r * nKV; h < (r+1)*nKV; h++ {
+				kaClose(t, "k", gk[h*hd:(h+1)*hd], ref(k[h*hd:(h+1)*hd], rot, at), 2e-5)
+			}
+		}
+	}
+
+	for _, rot := range []int{16, 24, hd} {
+		t.Run(fmt.Sprintf("consecutive rows, %d rotary dims", rot), func(t *testing.T) {
+			run(t, rot, 0, 0, 0, 0, nil, func(r, _ int) int32 { return 40 + int32(r) })
+		})
+	}
+	t.Run("every row at its own position, padding stays", func(t *testing.T) {
+		seqPos := []int32{7, 900, -1, 0, 3}
+		run(t, 24, 1, 0, 0, 0, seqPos, func(r, _ int) int32 { return max(seqPos[r], 0) }) // position 0 does not rotate
+	})
+	t.Run("three axes", func(t *testing.T) {
+		positions := []int32{1, 2, 3, 4, 5, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500}
+		run(t, 24, 0, rows, 4, 3, positions, func(r, i int) int32 { return positions[ropeAxis(i, 4, 3)*rows+r] })
+	})
+	t.Run("refuses more rotary dims than the head has", func(t *testing.T) {
+		assert.Error(t, callKernel(t, backend.KERNEL_ROPE_LEADING, g1x1, g1x1, f32Ptr(q), f32Ptr(k), u32Ptr(state), nHeads, nKV, hd, hd+2, float32(theta), 0, 0, 0, 0))
+	})
+	t.Run("refuses three axes without positions", func(t *testing.T) {
+		assert.Error(t, callKernel(t, backend.KERNEL_ROPE_LEADING, g1x1, g1x1, f32Ptr(q), f32Ptr(k), u32Ptr(state), nHeads, nKV, hd, 16, float32(theta), 0, rows, 2, 2))
+	})
+}
+
+func TestRopeAxis(t *testing.T) {
+	t.Run("the axes take turns until one has its share", func(t *testing.T) {
+		var got []int
+		for i := range 10 {
+			got = append(got, ropeAxis(i, 3, 2))
+		}
+		assert.Equal(t, []int{0, 1, 2, 0, 1, 2, 0, 1, 0, 0}, got)
+	})
+}
+
+func TestRotateLeading(t *testing.T) {
+	t.Run("a quarter turn of the leading pairs of every head", func(t *testing.T) {
+		x := []float32{1, 2, 9, 3, 4, 9}
+		rotateLeading(x, 2, 3, []float32{0}, []float32{1})
+		assert.Equal(t, []float32{-2, 1, 9, -4, 3, 9}, x)
+	})
 }
 
 func TestRopeNeoxKCacheFuse(t *testing.T) {

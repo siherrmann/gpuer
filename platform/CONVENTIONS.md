@@ -38,9 +38,11 @@ Reference files: `KERNEL_EXAMPLE.metal`, `KERNEL_EXAMPLE.hip`, `KERNEL_EXAMPLE.c
 A kernel name puts the op first, its variants after it and the format last:
 
 - variants: `batched`, `grouped`, `wmma` (matrix units), `wave`, `sink`, `rsink`, `relb`, `h<N>` (head-width
-  class), `d<N>` (head dim), `dev` (positions from the state block), and for the trainer the passes `fwd`, `bwd`,
+  class), `d<N>` (head dim), `dev` (positions from the state block),
+  `wide` (router for 257 to 512 experts), `situ` (SiTU activation), `plain` (an expert unit without a header, where the
+  format has a tiered one), and for the trainer the passes `fwd`, `bwd`,
   `dw`, `dx`;
-- formats: `f32`, `f16`, `bf16`, `q4_0`, `q4_1`, `q8_0`, `q4_K`, `q5_K`, `q6_K`, `pq2_0` (the weight, KV or
+- formats: `f32`, `f16`, `bf16`, `q4_0`, `q4_1`, `q8_0`, `q4_K`, `q5_K`, `q6_K`, `pq2_0`, `t3_2`, `p5_1`, `fp8b`, `mxfp4` (the weight, KV or
   activation format).
 
 No other kind of suffix or prefix: no `gpu_`, no version numbers, no letter glued to the op (`gemvb`), no format in

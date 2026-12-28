@@ -310,6 +310,25 @@ func TestDriver_AllocPinned(t *testing.T) {
 	})
 }
 
+func TestDriver_PinnedBytes(t *testing.T) {
+	t.Run("counts what is allocated until it is freed", func(t *testing.T) {
+		d, _ := newInstalledDriver(t)
+		before := d.PinnedBytes()
+		b, _, err := d.AllocPinned(4096)
+		require.NoError(t, err)
+		assert.Equal(t, before+4096, d.PinnedBytes())
+		require.NoError(t, d.FreePinned(b))
+		assert.Equal(t, before, d.PinnedBytes())
+	})
+	t.Run("a refused allocation counts nothing", func(t *testing.T) {
+		d, _ := newInstalledDriver(t)
+		before := d.PinnedBytes()
+		_, _, err := d.AllocPinned(0)
+		require.Error(t, err)
+		assert.Equal(t, before, d.PinnedBytes())
+	})
+}
+
 func TestDriver_FreePinned(t *testing.T) {
 	t.Run("releases an allocated range once", func(t *testing.T) {
 		d, f := newInstalledDriver(t)

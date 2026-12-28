@@ -310,13 +310,19 @@ func (b *ProgramBuilder) DynamicRoPE(qOffset, kOffset uint64, nHeads, nKVHeads, 
 }
 
 // RoPEFuseKCacheBit / RoPECircularBit occupy Flags bits above the low byte
-// (RoPEMode only ever needs 0-2), so the shader must mask ropeMode with
+// (RoPEMode only ever needs 0-3), so the shader must mask ropeMode with
 // 0xFF before comparing it.
 
+// RoPEAdvanced appends the OP_RO_PE_ROTATE micro-op described by cfg.
 func (b *ProgramBuilder) RoPEAdvanced(qOffset, kOffset uint64, nHeads, nKVHeads, headDim int, cfg RoPEConfig) *ProgramBuilder {
 	rotDim := cfg.RotaryDim
 	if rotDim <= 0 || rotDim > headDim {
 		rotDim = headDim
+	}
+	pad, err := cfg.axisPad(rotDim)
+	if err != nil {
+		b.setErr(err)
+		return b
 	}
 	theta := cfg.ThetaBase
 	if theta <= 0 {
@@ -350,8 +356,33 @@ func (b *ProgramBuilder) RoPEAdvanced(qOffset, kOffset uint64, nHeads, nKVHeads,
 		ScalarParam1: theta,
 		ScalarParam2: float32(rotDim),
 		Flags:        flags,
+		Pad:          pad,
 	})
 	return b
+}
+
+// axisPad checks what only RO_PE_LEADING takes and packs its axes over rotDim rotated dims into the op's Pad words: the
+// frequencies of the H and the W axis and the row count, all 0 for a rotation by one position per row.
+func (cfg RoPEConfig) axisPad(rotDim int) (pad [8]uint32, err error) {
+	t, h := cfg.AxisPairs[0], cfg.AxisPairs[1]
+	axes := t != 0 || h != 0
+	if cfg.Mode != RO_PE_LEADING {
+		if axes {
+			return pad, fmt.Errorf("RoPEConfig: AxisPairs need RO_PE_LEADING, not mode %d", cfg.Mode)
+		}
+		return pad, nil
+	}
+	if cfg.FuseKCache || rotDim%2 != 0 {
+		return pad, fmt.Errorf("RoPEConfig: RO_PE_LEADING needs an even rotary dim (%d) and a K store of its own", rotDim)
+	}
+	if !axes {
+		return pad, nil
+	}
+	w := rotDim/2 - t - h
+	if t < 0 || h < 0 || w < 0 || h+w == 0 || cfg.AxisRows < 1 {
+		return pad, fmt.Errorf("RoPEConfig: %d and %d of %d frequencies for the T and H axes over %d rows", t, h, rotDim/2, cfg.AxisRows)
+	}
+	return [8]uint32{uint32(h), uint32(w), uint32(cfg.AxisRows)}, nil
 }
 
 func (b *ProgramBuilder) RoPE2D(qOffset, kOffset uint64, nHeads, nKVHeads, headDim, spatialH, spatialW int, thetaBase float32) *ProgramBuilder {

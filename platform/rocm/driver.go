@@ -121,6 +121,9 @@ type Driver struct {
 
 	execStream backend.Stream // stream planned buffers run on when the caller passes none (see planStream)
 	capStream  uintptr        // the stream CaptureStream is recording, 0 outside it (see CapturedDispatches)
+
+	othersOnce sync.Once
+	others     int64 // VRAM held by other programs when FreeMemory was first asked
 }
 
 func NewDriver() *Driver {
@@ -603,16 +606,16 @@ func (d *Driver) PLEProjWMMA() bool { return d.GEMMRowsPerBlock() == 256 }
 // gfx12 only.
 func (d *Driver) FlashPrefillWMMA() bool { return d.GEMMRowsPerBlock() == 256 }
 
-// MoEWMMA reports the grouped matrix-unit expert GEMM (moe_*_wmma_*_q4_1_icb_kernel) used for prefill tiles of routed-expert models.
+// MoEWMMA reports the matrix-unit expert GEMMs (moe_*_wmma_<format>_icb_kernel, 128 pairs of an expert per block) used for the
+// prefill tiles of routed-expert models.
 func (d *Driver) MoEWMMA() bool { return d.GEMMRowsPerBlock() == 256 }
 
-// MoEWMMA2 reports the expert-major prefill kernels (moe_*_wmma_bf16_*): 128 pairs per block, bf16 gate/up activations.
-func (d *Driver) MoEWMMA2() bool { return d.MoEWMMA() }
+// MoECaps reports that this backend has every routed-expert kernel (shaders/moe.hip).
+func (d *Driver) MoECaps() backend.MoECaps { return backend.MoEAllCaps() }
 
-// MoEWMMABlockK reports that moe_*_wmma_* accepts any inDim that is a whole number of 32-element quant blocks, not
-// only a whole number of 256-element slabs: the kernel carries a tail slab (shaders/moe.hip). moe_*_wmma_bf16_* does
-// not, and keeps its own stricter requirement in core/engine/compile.
-func (d *Driver) MoEWMMABlockK() bool { return d.MoEWMMA() }
+// StreamKernels reports the kernels of core/engine/program/streams.go (shaders/streams.hip): residual streams, the
+// delta product and attention over selected tokens.
+func (d *Driver) StreamKernels() bool { return true }
 
 // Conv2DWMMA reports that the matrix-unit 2D convolution kernels are available: gfx12 only.
 func (d *Driver) Conv2DWMMA() bool { return d.GEMMRowsPerBlock() == 256 }

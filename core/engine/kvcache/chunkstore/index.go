@@ -279,7 +279,9 @@ func (ix *index) checkpoint() error {
 	// The snapshot now holds everything: restart the WAL.
 	if ix.wal != nil {
 		ix.walBuf.Flush()
-		ix.wal.Truncate(0)
+		if err := os.Truncate(ix.wal.Name(), 0); err != nil { // by name: Windows does not let an append handle do it
+			return err
+		}
 		ix.walBuf.Reset(ix.wal)
 		ix.walN = 0
 		ix.appendWAL(opOpen, nil)

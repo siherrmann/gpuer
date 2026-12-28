@@ -797,8 +797,6 @@ extern "C" __global__ void deinterleave_qkv_icb_kernel(
     mg_deinterleave_qkv_op(in, out, *pRows, *pKeyDim, *pValueDim, gid);
 }
 
-#endif // DELTANET_CU
-
 // Inkling short-conv history update (eager launch): causal_conv1d_update_history_kernel with the row positions always bound, so padding rows (negative positions) never enter a history.
 // mixedIn: [B*rowsPerSeq, convDim] f32 read; history: [B, convDim, kernelSize-1] f32 read/write; seqPos: [B*rowsPerSeq] i32 read; convDim, kernelSize, rowsPerSeq, batchB: shape.
 // Launch: 1D, at least batchB*convDim threads, 256 threads per block.
@@ -830,3 +828,5 @@ extern "C" __global__ void inkling_conv_history_icb_kernel(
     unsigned gid = blockIdx.x * blockDim.x + threadIdx.x;
     mg_causal_conv1d_update_history_op(mixedIn, history, *pConvDim, *pKernelSize, *pRowsPerSeq, *pBatchB, seqPos, gid);
 }
+
+#endif // DELTANET_CU

@@ -165,3 +165,47 @@ func (_c *MockPinnedAllocator_FreePinned_Call) RunAndReturn(run func(host []byte
 	_c.Call.Return(run)
 	return _c
 }
+
+// PinnedBytes provides a mock function for the type MockPinnedAllocator
+func (_mock *MockPinnedAllocator) PinnedBytes() int64 {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for PinnedBytes")
+	}
+
+	var r0 int64
+	if returnFunc, ok := ret.Get(0).(func() int64); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+	return r0
+}
+
+// MockPinnedAllocator_PinnedBytes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PinnedBytes'
+type MockPinnedAllocator_PinnedBytes_Call struct {
+	*mock.Call
+}
+
+// PinnedBytes is a helper method to define mock.On call
+func (_e *MockPinnedAllocator_Expecter) PinnedBytes() *MockPinnedAllocator_PinnedBytes_Call {
+	return &MockPinnedAllocator_PinnedBytes_Call{Call: _e.mock.On("PinnedBytes")}
+}
+
+func (_c *MockPinnedAllocator_PinnedBytes_Call) Run(run func()) *MockPinnedAllocator_PinnedBytes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockPinnedAllocator_PinnedBytes_Call) Return(n int64) *MockPinnedAllocator_PinnedBytes_Call {
+	_c.Call.Return(n)
+	return _c
+}
+
+func (_c *MockPinnedAllocator_PinnedBytes_Call) RunAndReturn(run func() int64) *MockPinnedAllocator_PinnedBytes_Call {
+	_c.Call.Return(run)
+	return _c
+}

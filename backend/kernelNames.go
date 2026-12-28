@@ -103,6 +103,9 @@ const (
 	KERNEL_CFG_GUIDANCE KernelName = "cfg_guidance_kernel"
 	// KERNEL_CFG_RESCALE guidance rescale (eager launch).
 	KERNEL_CFG_RESCALE KernelName = "cfg_rescale_kernel"
+	// KERNEL_CLAMPED_SQUARE_RELU squared positive part of every value behind a soft bound: x = max(cap * tanh(x / cap),
+	// 0)^2, in place.
+	KERNEL_CLAMPED_SQUARE_RELU KernelName = "clamped_square_relu_kernel"
 	// KERNEL_CLAMP clamps each element to [minVal, maxVal] (eager launch).
 	KERNEL_CLAMP KernelName = "clamp_kernel"
 	// KERNEL_COLSUM_ACC bias gradient: g[c] += sum_r dy[r, c] (accumulates into g).
@@ -130,6 +133,9 @@ const (
 	KERNEL_DEINTERLEAVE_HALVES KernelName = "deinterleave_halves_kernel"
 	// KERNEL_DEINTERLEAVE_QKV interleaved-QKV to planar-QKV reshape (eager launch).
 	KERNEL_DEINTERLEAVE_QKV KernelName = "deinterleave_qkv_kernel"
+	// KERNEL_DELTA_PRODUCT gated delta product: a recurrent state [128 keys, 64 values] per head that decays once and
+	// takes several delta-rule updates per token before the query reads it.
+	KERNEL_DELTA_PRODUCT KernelName = "delta_product_kernel"
 	// KERNEL_DELTA_RULE_BWD_D128 delta-rule recurrence backward from the checkpoints for head dim 128 (training).
 	KERNEL_DELTA_RULE_BWD_D128 KernelName = "delta_rule_bwd_d128_kernel"
 	// KERNEL_DELTA_RULE_BWD_D64 delta-rule recurrence backward from the checkpoints for head dim 64 (training).
@@ -215,6 +221,13 @@ const (
 	// KERNEL_FLASH_ATTENTION_FWD_H64 flash attention forward for head width 64 (training), fp16 operands, fp32
 	// accumulate.
 	KERNEL_FLASH_ATTENTION_FWD_H64 KernelName = "flash_attention_fwd_h64_kernel"
+	// KERNEL_FLASH_ATTENTION_MASKED attention of every row over the positions its bit mask marks (token_select_kernel),
+	// one pass with a running softmax.
+	KERNEL_FLASH_ATTENTION_MASKED KernelName = "flash_attention_masked_kernel"
+	// KERNEL_FLASH_ATTENTION_MASKED_Q4_1 Q4_1 twin of flash_attention_masked_kernel: K/V read from quantized blocks.
+	KERNEL_FLASH_ATTENTION_MASKED_Q4_1 KernelName = "flash_attention_masked_q4_1_kernel"
+	// KERNEL_FLASH_ATTENTION_MASKED_Q8_0 Q8_0 twin of flash_attention_masked_kernel: K/V read from quantized blocks.
+	KERNEL_FLASH_ATTENTION_MASKED_Q8_0 KernelName = "flash_attention_masked_q8_0_kernel"
 	// KERNEL_FLASH_DECODE_MERGE merges the split records of flash_decode_partial_kernel with a log-sum-exp combine
 	// per (row, head).
 	KERNEL_FLASH_DECODE_MERGE KernelName = "flash_decode_merge_kernel"
@@ -554,9 +567,6 @@ const (
 	KERNEL_MOE_DOWN_Q4_1 KernelName = "moe_down_q4_1_kernel"
 	// KERNEL_MOE_DOWN_T3_2 routed-expert down GEMV of the tiered units whose down matrix is t3_2 (MoETierUnit).
 	KERNEL_MOE_DOWN_T3_2 KernelName = "moe_down_t3_2_kernel"
-	// KERNEL_MOE_DOWN_WMMA_BF16_Q4_1 prefill v2 down expert GEMM (ICB only); bf16 activations in, fp32 output; see
-	// mg_moe_wmma2_op.
-	KERNEL_MOE_DOWN_WMMA_BF16_Q4_1 KernelName = "moe_down_wmma_bf16_q4_1_kernel"
 	// KERNEL_MOE_DOWN_WMMA_Q4_1 prefill down expert GEMM on matrix units, down projection (ICB only); see
 	// mg_moe_wmma_op.
 	KERNEL_MOE_DOWN_WMMA_Q4_1 KernelName = "moe_down_wmma_q4_1_kernel"
@@ -586,23 +596,22 @@ const (
 	KERNEL_MOE_GATE_UP_SITU_GROUPED_Q4_1 KernelName = "moe_gate_up_situ_grouped_q4_1_kernel"
 	// KERNEL_MOE_GATE_UP_SITU_Q4_1 moe_gate_up_q4_1_kernel with the SiTU activation (beta, linBeta after matBytes).
 	KERNEL_MOE_GATE_UP_SITU_Q4_1 KernelName = "moe_gate_up_situ_q4_1_kernel"
-	// KERNEL_MOE_GATE_UP_SITU_WMMA_BF16_Q4_1 prefill v2 gate/up expert GEMM with the SiTU activation (ICB only);
-	// fp32 hidden rows in, bf16 activations out; see mg_moe_wmma2_op.
-	KERNEL_MOE_GATE_UP_SITU_WMMA_BF16_Q4_1 KernelName = "moe_gate_up_situ_wmma_bf16_q4_1_kernel"
 	// KERNEL_MOE_GATE_UP_SITU_WMMA_Q4_1 prefill gate/up expert GEMM on matrix units with the SiTU activation (ICB
 	// only); see mg_moe_wmma_op.
 	KERNEL_MOE_GATE_UP_SITU_WMMA_Q4_1 KernelName = "moe_gate_up_situ_wmma_q4_1_kernel"
 	// KERNEL_MOE_GATE_UP_T3_2 routed-expert gate and up GEMVs with SwiGLU of the tiered units whose gate and up are
 	// t3_2 (MoETierUnit).
 	KERNEL_MOE_GATE_UP_T3_2 KernelName = "moe_gate_up_t3_2_kernel"
-	// KERNEL_MOE_GATE_UP_WMMA_BF16_Q4_1 V2: expert-major prefill (128 pairs per block, bf16 gate/up activations).
-	KERNEL_MOE_GATE_UP_WMMA_BF16_Q4_1 KernelName = "moe_gate_up_wmma_bf16_q4_1_kernel"
 	// KERNEL_MOE_GATE_UP_WMMA_Q4_1 prefill gate/up expert GEMM on matrix units, SwiGLU fused (ICB only); see
 	// mg_moe_wmma_op.
 	KERNEL_MOE_GATE_UP_WMMA_Q4_1 KernelName = "moe_gate_up_wmma_q4_1_kernel"
 	// KERNEL_MOE_ROUTE_BIAS moe_route_kernel selecting by sigmoid(logit) + bias[e] with a `bias` [nExperts] buffer
 	// after usage; the weights are the unbiased sigmoid scores.
 	KERNEL_MOE_ROUTE_BIAS KernelName = "moe_route_bias_kernel"
+	// KERNEL_MOE_ROUTE_BIAS_WIDE moe_route_bias_kernel for layers of 257 to 512 experts.
+	KERNEL_MOE_ROUTE_BIAS_WIDE KernelName = "moe_route_bias_wide_kernel"
+	// KERNEL_MOE_ROUTE_WIDE moe_route_kernel for layers of 257 to 512 experts.
+	KERNEL_MOE_ROUTE_WIDE KernelName = "moe_route_wide_kernel"
 	// KERNEL_MOE_ROUTE moE router (eager launch); see mg_moe_route_op.
 	KERNEL_MOE_ROUTE KernelName = "moe_route_kernel"
 	// KERNEL_MOE_ROUTER_LOGITS exact fp32 router logits (eager launch); see mg_moe_router_logits_op.
@@ -726,6 +735,10 @@ const (
 	KERNEL_RMSNORM_GROUPED KernelName = "rmsnorm_grouped_kernel"
 	// KERNEL_ROPE2D3D adjacent-pair multi-axis RoPE (eager launch); see mg_rope2d3d_op.
 	KERNEL_ROPE2D3D KernelName = "rope2d3d_kernel"
+	// KERNEL_ROPE_AXIAL 2D RoPE of a token batch on neighbouring dims: the first half of a head turns with the token's
+	// row, the second with its column, and the frequencies alternate between the two (KERNEL_VISION_ROPE2D gives both
+	// the same ones and pairs dims half a head apart).
+	KERNEL_ROPE_AXIAL KernelName = "rope_axial_kernel"
 	// KERNEL_ROPE_INTERLEAVED_BATCHED_DEV rope_interleaved_batched_kernel with the start position read from state[0]
 	// (backend/mathState.go).
 	KERNEL_ROPE_INTERLEAVED_BATCHED_DEV KernelName = "rope_interleaved_batched_dev_kernel"
@@ -741,6 +754,9 @@ const (
 	// KERNEL_ROPE_INVFREQ inverse RoPE frequencies inv_freq[t] = theta^(-2t/hd), computed once per layer type on the
 	// GPU.
 	KERNEL_ROPE_INVFREQ KernelName = "rope_invfreq_kernel"
+	// KERNEL_ROPE_LEADING RoPE on the first rotDim dims of each head, dim i paired with dim i + rotDim/2, by one position
+	// per row or by three-axis (T, H, W) positions whose axes take turns over the frequencies.
+	KERNEL_ROPE_LEADING KernelName = "rope_leading_kernel"
 	// KERNEL_ROPE_NEOX_KVSTORE neox RoPE for one decode token with the rotated k written straight into the KV cache
 	// (eager launch).
 	KERNEL_ROPE_NEOX_KVSTORE KernelName = "rope_neox_kvstore_kernel"
@@ -806,8 +822,19 @@ const (
 	// KERNEL_SUMSQ_PARTIAL per-block partial sums of squares for the gradient norm: partial[b] = sum of x[i]^2 over
 	// elements [b*1024, (b+1)*1024) in fixed order; the host adds the partials in float64.
 	KERNEL_SUMSQ_PARTIAL KernelName = "sumsq_partial_kernel"
+	// KERNEL_STREAM_READ RMSNorm of the weighted sum of a row's residual streams.
+	KERNEL_STREAM_READ KernelName = "stream_read_kernel"
+	// KERNEL_STREAM_WRITE mixes a row's residual streams with each other and adds the weighted block output to each.
+	KERNEL_STREAM_WRITE KernelName = "stream_write_kernel"
 	// KERNEL_SWIGLU swiGLU over n floats (eager launch): out = up * silu(gate).
 	KERNEL_SWIGLU KernelName = "swiglu_kernel"
+	// KERNEL_TOKEN_SELECT marks the K visible tokens of each row whose index keys score highest, score = sum_h
+	// relu(<q_h, key>) * w_h, as a bit mask over the KV slots.
+	KERNEL_TOKEN_SELECT KernelName = "token_select_kernel"
+	// KERNEL_TOKEN_SELECT_Q4_1 Q4_1 twin of token_select_kernel: index keys read from quantized blocks.
+	KERNEL_TOKEN_SELECT_Q4_1 KernelName = "token_select_q4_1_kernel"
+	// KERNEL_TOKEN_SELECT_Q8_0 Q8_0 twin of token_select_kernel: index keys read from quantized blocks.
+	KERNEL_TOKEN_SELECT_Q8_0 KernelName = "token_select_q8_0_kernel"
 	// KERNEL_TOPK_BATCH single-pass top-K per row by K rounds of block argmax, masking each winner in place.
 	KERNEL_TOPK_BATCH KernelName = "topk_batch_kernel"
 	// KERNEL_TOPK_STAGE1 two-stage top-K, stage 1: each (group, row) block extracts the top K of its vocab chunk by
@@ -906,6 +933,7 @@ func KernelNames() []KernelName {
 		KERNEL_CE_ROWS,
 		KERNEL_CFG_GUIDANCE,
 		KERNEL_CFG_RESCALE,
+		KERNEL_CLAMPED_SQUARE_RELU,
 		KERNEL_CLAMP,
 		KERNEL_COLSUM_ACC,
 		KERNEL_CONCAT_DUAL_EMB,
@@ -919,6 +947,7 @@ func KernelNames() []KernelName {
 		KERNEL_CROSS_ATTENTION,
 		KERNEL_DEINTERLEAVE_HALVES,
 		KERNEL_DEINTERLEAVE_QKV,
+		KERNEL_DELTA_PRODUCT,
 		KERNEL_DELTA_RULE_BWD_D128,
 		KERNEL_DELTA_RULE_BWD_D64,
 		KERNEL_DELTA_RULE_BWD_WAVE_D128,
@@ -954,6 +983,9 @@ func KernelNames() []KernelName {
 		KERNEL_FLASH_ATTENTION_FWD_H256,
 		KERNEL_FLASH_ATTENTION_FWD_H512,
 		KERNEL_FLASH_ATTENTION_FWD_H64,
+		KERNEL_FLASH_ATTENTION_MASKED,
+		KERNEL_FLASH_ATTENTION_MASKED_Q4_1,
+		KERNEL_FLASH_ATTENTION_MASKED_Q8_0,
 		KERNEL_FLASH_DECODE_MERGE,
 		KERNEL_FLASH_DECODE_MERGE_RSINK,
 		KERNEL_FLASH_DECODE_MERGE_SINK,
@@ -1089,7 +1121,6 @@ func KernelNames() []KernelName {
 		KERNEL_MOE_DOWN_P5_1,
 		KERNEL_MOE_DOWN_Q4_1,
 		KERNEL_MOE_DOWN_T3_2,
-		KERNEL_MOE_DOWN_WMMA_BF16_Q4_1,
 		KERNEL_MOE_DOWN_WMMA_Q4_1,
 		KERNEL_MOE_DW,
 		KERNEL_MOE_DXSUM,
@@ -1102,12 +1133,102 @@ func KernelNames() []KernelName {
 		KERNEL_MOE_GATE_UP_Q4_1,
 		KERNEL_MOE_GATE_UP_SITU_GROUPED_Q4_1,
 		KERNEL_MOE_GATE_UP_SITU_Q4_1,
-		KERNEL_MOE_GATE_UP_SITU_WMMA_BF16_Q4_1,
 		KERNEL_MOE_GATE_UP_SITU_WMMA_Q4_1,
 		KERNEL_MOE_GATE_UP_T3_2,
-		KERNEL_MOE_GATE_UP_WMMA_BF16_Q4_1,
 		KERNEL_MOE_GATE_UP_WMMA_Q4_1,
+		KERNEL_MOE_GATE_UP_Q4_0,
+		KERNEL_MOE_GATE_UP_Q8_0,
+		KERNEL_MOE_GATE_UP_Q4_K,
+		KERNEL_MOE_GATE_UP_Q5_K,
+		KERNEL_MOE_GATE_UP_Q6_K,
+		KERNEL_MOE_GATE_UP_PQ2_0,
+		KERNEL_MOE_GATE_UP_PLAIN_P5_1,
+		KERNEL_MOE_GATE_UP_FP8B,
+		KERNEL_MOE_GATE_UP_MXFP4,
+		KERNEL_MOE_GATE_UP_F16,
+		KERNEL_MOE_GATE_UP_BF16,
+		KERNEL_MOE_GATE_UP_WMMA_Q4_0,
+		KERNEL_MOE_GATE_UP_WMMA_Q8_0,
+		KERNEL_MOE_GATE_UP_WMMA_Q4_K,
+		KERNEL_MOE_GATE_UP_WMMA_Q5_K,
+		KERNEL_MOE_GATE_UP_WMMA_Q6_K,
+		KERNEL_MOE_GATE_UP_WMMA_PQ2_0,
+		KERNEL_MOE_GATE_UP_WMMA_PLAIN_P5_1,
+		KERNEL_MOE_GATE_UP_WMMA_FP8B,
+		KERNEL_MOE_GATE_UP_WMMA_MXFP4,
+		KERNEL_MOE_GATE_UP_WMMA_F16,
+		KERNEL_MOE_GATE_UP_WMMA_BF16,
+		KERNEL_MOE_GATE_UP_SITU_Q4_0,
+		KERNEL_MOE_GATE_UP_SITU_Q8_0,
+		KERNEL_MOE_GATE_UP_SITU_Q4_K,
+		KERNEL_MOE_GATE_UP_SITU_Q5_K,
+		KERNEL_MOE_GATE_UP_SITU_Q6_K,
+		KERNEL_MOE_GATE_UP_SITU_PQ2_0,
+		KERNEL_MOE_GATE_UP_SITU_PLAIN_P5_1,
+		KERNEL_MOE_GATE_UP_SITU_FP8B,
+		KERNEL_MOE_GATE_UP_SITU_MXFP4,
+		KERNEL_MOE_GATE_UP_SITU_F16,
+		KERNEL_MOE_GATE_UP_SITU_BF16,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_Q4_0,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_Q8_0,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_Q4_K,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_Q5_K,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_Q6_K,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_PQ2_0,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_PLAIN_P5_1,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_FP8B,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_MXFP4,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_F16,
+		KERNEL_MOE_GATE_UP_SITU_WMMA_BF16,
+		KERNEL_MOE_UP_Q4_0,
+		KERNEL_MOE_UP_Q4_1,
+		KERNEL_MOE_UP_Q8_0,
+		KERNEL_MOE_UP_Q4_K,
+		KERNEL_MOE_UP_Q5_K,
+		KERNEL_MOE_UP_Q6_K,
+		KERNEL_MOE_UP_PQ2_0,
+		KERNEL_MOE_UP_PLAIN_P5_1,
+		KERNEL_MOE_UP_FP8B,
+		KERNEL_MOE_UP_MXFP4,
+		KERNEL_MOE_UP_F16,
+		KERNEL_MOE_UP_BF16,
+		KERNEL_MOE_UP_WMMA_Q4_0,
+		KERNEL_MOE_UP_WMMA_Q4_1,
+		KERNEL_MOE_UP_WMMA_Q8_0,
+		KERNEL_MOE_UP_WMMA_Q4_K,
+		KERNEL_MOE_UP_WMMA_Q5_K,
+		KERNEL_MOE_UP_WMMA_Q6_K,
+		KERNEL_MOE_UP_WMMA_PQ2_0,
+		KERNEL_MOE_UP_WMMA_PLAIN_P5_1,
+		KERNEL_MOE_UP_WMMA_FP8B,
+		KERNEL_MOE_UP_WMMA_MXFP4,
+		KERNEL_MOE_UP_WMMA_F16,
+		KERNEL_MOE_UP_WMMA_BF16,
+		KERNEL_MOE_DOWN_Q4_0,
+		KERNEL_MOE_DOWN_Q8_0,
+		KERNEL_MOE_DOWN_Q4_K,
+		KERNEL_MOE_DOWN_Q5_K,
+		KERNEL_MOE_DOWN_Q6_K,
+		KERNEL_MOE_DOWN_PQ2_0,
+		KERNEL_MOE_DOWN_PLAIN_P5_1,
+		KERNEL_MOE_DOWN_FP8B,
+		KERNEL_MOE_DOWN_MXFP4,
+		KERNEL_MOE_DOWN_F16,
+		KERNEL_MOE_DOWN_BF16,
+		KERNEL_MOE_DOWN_WMMA_Q4_0,
+		KERNEL_MOE_DOWN_WMMA_Q8_0,
+		KERNEL_MOE_DOWN_WMMA_Q4_K,
+		KERNEL_MOE_DOWN_WMMA_Q5_K,
+		KERNEL_MOE_DOWN_WMMA_Q6_K,
+		KERNEL_MOE_DOWN_WMMA_PQ2_0,
+		KERNEL_MOE_DOWN_WMMA_PLAIN_P5_1,
+		KERNEL_MOE_DOWN_WMMA_FP8B,
+		KERNEL_MOE_DOWN_WMMA_MXFP4,
+		KERNEL_MOE_DOWN_WMMA_F16,
+		KERNEL_MOE_DOWN_WMMA_BF16,
 		KERNEL_MOE_ROUTE_BIAS,
+		KERNEL_MOE_ROUTE_BIAS_WIDE,
+		KERNEL_MOE_ROUTE_WIDE,
 		KERNEL_MOE_ROUTE,
 		KERNEL_MOE_ROUTER_LOGITS,
 		KERNEL_MOE_TILES,
@@ -1155,11 +1276,13 @@ func KernelNames() []KernelName {
 		KERNEL_RMSNORM,
 		KERNEL_RMSNORM_GROUPED,
 		KERNEL_ROPE2D3D,
+		KERNEL_ROPE_AXIAL,
 		KERNEL_ROPE_INTERLEAVED_BATCHED_DEV,
 		KERNEL_ROPE_INTERLEAVED_BATCHED,
 		KERNEL_ROPE_INTERLEAVED_DEV,
 		KERNEL_ROPE_INTERLEAVED,
 		KERNEL_ROPE_INVFREQ,
+		KERNEL_ROPE_LEADING,
 		KERNEL_ROPE_NEOX_KVSTORE,
 		KERNEL_ROPE_PAIRWISE,
 		KERNEL_ROPE_TRAIN,
@@ -1187,7 +1310,12 @@ func KernelNames() []KernelName {
 		KERNEL_STFT_CUSTOM_WINDOW,
 		KERNEL_STFT,
 		KERNEL_SUMSQ_PARTIAL,
+		KERNEL_STREAM_READ,
+		KERNEL_STREAM_WRITE,
 		KERNEL_SWIGLU,
+		KERNEL_TOKEN_SELECT,
+		KERNEL_TOKEN_SELECT_Q4_1,
+		KERNEL_TOKEN_SELECT_Q8_0,
 		KERNEL_TOPK_BATCH,
 		KERNEL_TOPK_STAGE1,
 		KERNEL_TOPK_STAGE2,
@@ -1297,6 +1425,22 @@ func FlashDecodePartialQSAKernel(kvFmt string) KernelName {
 		return KERNEL_FLASH_DECODE_PARTIAL_QSA
 	}
 	return KernelName("flash_decode_partial_qsa_" + kvFmt + "_kernel")
+}
+
+// FlashAttentionMaskedKernel names the masked attention kernel for the KV pool format ("" = fp32).
+func FlashAttentionMaskedKernel(kvFmt string) KernelName {
+	if kvFmt == "" {
+		return KERNEL_FLASH_ATTENTION_MASKED
+	}
+	return KernelName("flash_attention_masked_" + kvFmt + "_kernel")
+}
+
+// TokenSelectKernel names the token selection kernel for the KV pool format ("" = fp32).
+func TokenSelectKernel(kvFmt string) KernelName {
+	if kvFmt == "" {
+		return KERNEL_TOKEN_SELECT
+	}
+	return KernelName("token_select_" + kvFmt + "_kernel")
 }
 
 // QSAGroupKeyKernel names the QSA group-key kernel for the KV pool format ("" = fp32).

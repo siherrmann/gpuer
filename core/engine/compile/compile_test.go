@@ -123,6 +123,12 @@ func TestPlannedBuffers_SameBuffers(t *testing.T) {
 		changed.KVQuantFmt = "q8_0"
 		assert.False(t, base.SameBuffers(changed))
 	})
+
+	t.Run("changed group positions do not match", func(t *testing.T) {
+		changed := base
+		changed.MRoPEBlockPositions = bufs.MRoPEBlockPositions
+		assert.False(t, base.SameBuffers(changed))
+	})
 }
 
 func TestCompiledProgram_Release(t *testing.T) {

@@ -32,6 +32,12 @@ const (
 	// QUANT_P_5_1 is TernaryNet's five-level format (ggml type 64): 128 weights in {-2..2} times an fp16 scale in 40
 	// bytes. It stores the routed experts the ternary format would lose too much on.
 	QUANT_P_5_1 QuantType = 64 // five-level weights, 40 B / 128
+	// QUANT_FP_8_B is FP8 (E4M3) with one fp32 scale in front of every 128 values, as the FP8 checkpoints of Hugging Face scale
+	// their weights. It stores routed experts only.
+	QUANT_FP_8_B QuantType = 65 // block-scaled FP8 weights, 132 B / 128
+	// QUANT_MX_FP_4 is ggml type 39: 4-bit floats (E2M1) behind one shared exponent byte per 32 values. It stores routed
+	// experts only.
+	QUANT_MX_FP_4 QuantType = 39 // block-scaled 4-bit floats, 17 B / 32
 )
 
 type QuantType int

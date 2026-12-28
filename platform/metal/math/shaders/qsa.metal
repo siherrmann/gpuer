@@ -49,14 +49,14 @@ inline bool mg_qsa_taken(float sc, uint g, uint thr, uint tie) {
     return b > thr || (b == thr && g <= tie);
 }
 
-// Writes the key of the group a row completes (Qwen4 QSA indexer): mean of the group's raw keys, RMS-normalised with (1 + gain) (normType 0) or gain, rotated NeoX-style over rotaryDim dims at the group's first position, stored at the row's own slot of the V plane. UNIT is 1 for fp32 rows (T = float) and 32 for quantized blocks.
-// raw: index K plane read; out: index V plane write; gain: [headDim] f32 read; state: u32 state block read; rows, headDim (multiple of 32, <= 256), groupSize, rotaryDim: shape; theta: rope base; eps: norm epsilon; normType: gain mode; seqPos: [rows] i32 positions or null; x: [256] f32 threadgroup scratch; row: the row; lane: simdgroup lane.
+// Writes the key of the group a row completes (Qwen4 QSA indexer): mean of the group's raw keys, RMS-normalised with (1 + gain) (normType 0) or gain, rotated over the leading rotaryDim dims (dim i with dim i + rotaryDim/2) at the group's first position, stored at the row's own slot of the V plane. UNIT is 1 for fp32 rows (T = float) and 32 for quantized blocks.
+// raw: index K plane read; out: index V plane write; gain: [headDim] f32 read; state: u32 state block read; rows, headDim (multiple of 32, <= 256), groupSize, rotaryDim: shape; theta: rope base; eps: norm epsilon; normType: gain mode; axisStride: 0 = the first slot is the position, else the entries between the T, H and W positions of blockPos; pairsH, pairsW: as mg_rope_axis; seqPos: [rows] i32 positions or null; blockPos: [3, axisStride] i32 read, the position of the first token of every row's group (not read when axisStride is 0); x: [256] f32 threadgroup scratch; row: the row; lane: simdgroup lane.
 // Launch: 1D, one threadgroup of 32 threads per row.
 template <typename T, int UNIT>
 inline void mg_qsa_group_key(
     device const T* raw, device T* out, device const float* gain, device atomic_uint* state,
     uint rows, uint headDim, uint groupSize, uint rotaryDim, float theta, float eps, uint normType,
-    device const int* seqPos, threadgroup float* x, uint row, uint lane)
+    uint axisStride, uint pairsH, uint pairsW, device const int* seqPos, device const int* blockPos, threadgroup float* x, uint row, uint lane)
 {
     if (row >= rows) return;
     int p = seqPos ? seqPos[row] : (int)atomic_load_explicit(state + 0, memory_order_relaxed);
@@ -90,7 +90,8 @@ inline void mg_qsa_group_key(
         float v = x[d];
         if (d < (int)rotaryDim) {
             int i = d < halfRot ? d : d - halfRot;
-            float freq = (float)first / pow(theta, (float)(2 * i) / (float)rotaryDim);
+            int pos = axisStride == 0u ? first : blockPos[mg_rope_axis((uint)i, pairsH, pairsW) * axisStride + row];
+            float freq = (float)pos / pow(theta, (float)(2 * i) / (float)rotaryDim);
             float c = cos(freq), s = sin(freq);
             v = d < halfRot ? x[d] * c - x[d + halfRot] * s : x[d] * c + x[i] * s;
         }
@@ -99,7 +100,7 @@ inline void mg_qsa_group_key(
 }
 
 // Defines a QSA group-key kernel over mg_qsa_group_key for one KV row type.
-// raw, out, gain, state, rows, headDim, groupSize, rotaryDim, theta, eps, normType, seqPos: as mg_qsa_group_key.
+// raw, out, gain, state, rows, headDim, groupSize, rotaryDim, theta, eps, normType, axisStride, pairsH, pairsW, seqPos, blockPos: as mg_qsa_group_key.
 // Launch: 1D, one threadgroup of 32 threads per row.
 #define MG_DEFINE_QSA_GROUP_KEY(NAME, T, UNIT)                                                    \
 kernel void NAME(                                                                               \
@@ -114,13 +115,17 @@ kernel void NAME(                                                               
     constant float& theta [[buffer(8)]],                                                        \
     constant float& eps [[buffer(9)]],                                                          \
     constant uint32_t& normType [[buffer(10)]],                                                 \
-    device const int* seqPos [[buffer(11)]],                                                    \
+    constant uint32_t& axisStride [[buffer(11)]],                                               \
+    constant uint32_t& pairsH [[buffer(12)]],                                                   \
+    constant uint32_t& pairsW [[buffer(13)]],                                                   \
+    device const int* seqPos [[buffer(14)]],                                                    \
+    device const int* blockPos [[buffer(15)]],                                                  \
     uint tgId [[threadgroup_position_in_grid]],                                                 \
     uint simdLane [[thread_index_in_simdgroup]])                                                \
 {                                                                                               \
     threadgroup float x[256];                                                                   \
     mg_qsa_group_key<T, UNIT>(raw, out, gain, state, rows, headDim, groupSize, rotaryDim, theta, \
-        eps, normType, seqPos, x, tgId, simdLane);                                              \
+        eps, normType, axisStride, pairsH, pairsW, seqPos, blockPos, x, tgId, simdLane);        \
 }
 
 MG_DEFINE_QSA_GROUP_KEY(qsa_group_key_kernel, float, 1)

@@ -46,6 +46,7 @@ func newCompileTestBufs(t testing.TB) (backend.GPUDriver, PlannedBuffers) {
 		ReadyCount:          alloc(256),
 		SeqPos:              alloc(poolBytes),
 		MRoPEPositions:      alloc(poolBytes),
+		MRoPEBlockPositions: alloc(poolBytes),
 		MoETable:            alloc(poolBytes),
 		MoEUsage:            alloc(poolBytes),
 		LoRA:                alloc(poolBytes),

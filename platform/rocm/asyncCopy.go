@@ -2,6 +2,7 @@ package rocm
 
 import (
 	"fmt"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
@@ -130,8 +131,8 @@ var (
 	_ backend.AllocatedMemoryReporter = (*Driver)(nil)
 )
 
-// FreeMemory returns the device's free and total memory in bytes via
-// hipMemGetInfo, or (0, 0) if the symbol is unavailable or the call fails.
+// FreeMemory returns the device's free and total memory in bytes via hipMemGetInfo, less what other processes hold (the
+// runtime counts their memory as free on Windows; asked once), or (0, 0) if the symbol is unavailable or the call fails.
 func (d *Driver) FreeMemory() (free, total int64) {
 	if HipMemGetInfo == nil {
 		return 0, 0
@@ -141,7 +142,8 @@ func (d *Driver) FreeMemory() (free, total int64) {
 	if res := HipMemGetInfo(&f, &t); res != 0 {
 		return 0, 0
 	}
-	return int64(f), int64(t)
+	d.othersOnce.Do(func() { d.others = backend.VideoMemoryOfOthers(int64(t)) })
+	return max(0, int64(f)-d.others), int64(t)
 }
 
 // AllocatedMemory reports the device memory in use, total minus free from hipMemGetInfo: device-wide, the runtime has no
@@ -230,6 +232,12 @@ func (d *Driver) UnmapHost(dev backend.DevicePtr) error {
 
 var _ backend.PinnedAllocator = (*Driver)(nil)
 
+// hostPinned counts the bytes of all AllocPinned ranges of the process.
+var hostPinned atomic.Int64
+
+// PinnedBytes is how much AllocPinned memory the process holds.
+func (d *Driver) PinnedBytes() int64 { return hostPinned.Load() }
+
 // AllocPinned allocates pinned host memory with hipHostMalloc (portable|mapped) and returns it together with the
 // device-visible address. Memory is released by FreePinned or, at the latest, by Driver.Close.
 func (d *Driver) AllocPinned(size int64) ([]byte, backend.DevicePtr, error) {
@@ -258,6 +266,7 @@ func (d *Driver) AllocPinned(size int64) ([]byte, backend.DevicePtr, error) {
 	}
 	d.hostAllocs[p] = uintptr(size)
 	d.modMu.Unlock()
+	hostPinned.Add(size)
 	return unsafe.Slice((*byte)(p), size), RocmDevicePtr{addr: va, size: size}, nil
 }
 
@@ -268,7 +277,7 @@ func (d *Driver) FreePinned(b []byte) error {
 	}
 	p := unsafe.Pointer(&b[0])
 	d.modMu.Lock()
-	_, ok := d.hostAllocs[p]
+	size, ok := d.hostAllocs[p]
 	delete(d.hostAllocs, p)
 	d.modMu.Unlock()
 	if !ok {
@@ -278,6 +287,7 @@ func (d *Driver) FreePinned(b []byte) error {
 	if res := HipHostFree(p); res != 0 {
 		return fmt.Errorf("hipHostFree failed: code %d", res)
 	}
+	hostPinned.Add(-int64(size))
 	return nil
 }
 
@@ -286,8 +296,10 @@ func (d *Driver) freeAllPinnedAllocs() {
 	m := d.hostAllocs
 	d.hostAllocs = nil
 	d.modMu.Unlock()
-	for p := range m {
-		HipHostFree(p)
+	for p, size := range m {
+		if HipHostFree(p) == 0 {
+			hostPinned.Add(-int64(size))
+		}
 	}
 }
 

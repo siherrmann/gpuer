@@ -122,6 +122,8 @@ func eagerQuantToBackend(code int) backend.QuantType {
 		return backend.QUANT_Q_6_K
 	case 30:
 		return backend.QUANT_BF_16
+	case int(backend.QUANT_Q_4_1):
+		return backend.QUANT_Q_4_1
 	case int(backend.QUANT_PQ_2_0):
 		return backend.QUANT_PQ_2_0
 	}
@@ -134,6 +136,8 @@ func embedBlock(qt backend.QuantType) (elems, bytes int) {
 	switch qt {
 	case backend.QUANT_Q_4_0:
 		return 32, Q_4_0_BLOCK_BYTES
+	case backend.QUANT_Q_4_1:
+		return 32, 20
 	case backend.QUANT_Q_8_0:
 		return 32, Q_8_0_BLOCK_BYTES
 	case backend.QUANT_Q_4_K:

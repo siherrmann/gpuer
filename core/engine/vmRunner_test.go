@@ -31,16 +31,15 @@ func TestCreateActivationMemoryPlan(t *testing.T) {
 		assert.Equal(t, uint64(12), p.ActK)
 		assert.Equal(t, uint64(14), p.ActV)
 		assert.Equal(t, uint64(16), p.AttnScores)
-		assert.Equal(t, uint64(22), p.AttnProbs)
-		assert.Equal(t, uint64(28), p.AttnOut)
-		assert.Equal(t, uint64(32), p.PostAttnNorm)
-		assert.Equal(t, uint64(36), p.FFNIn)
-		assert.Equal(t, uint64(40), p.FFNGate)
-		assert.Equal(t, uint64(48), p.FFNUp)
-		assert.Equal(t, uint64(56), p.FFNActOut)
-		assert.Equal(t, uint64(64), p.FFNDownOut)
-		assert.Equal(t, uint64(68), p.PLEScratch)
-		assert.Equal(t, uint64(68+48*512), p.PLEGate)
+		assert.Equal(t, uint64(16+2*16*(2+2)), p.AttnOut)
+		assert.Equal(t, p.AttnOut+4, p.PostAttnNorm)
+		assert.Equal(t, p.PostAttnNorm+4, p.FFNIn)
+		assert.Equal(t, p.FFNIn+4, p.FFNGate)
+		assert.Equal(t, p.FFNGate+8, p.FFNUp)
+		assert.Equal(t, p.FFNUp+8, p.FFNActOut)
+		assert.Equal(t, p.FFNActOut+8, p.FFNDownOut)
+		assert.Equal(t, p.FFNDownOut+4, p.PLEScratch)
+		assert.Equal(t, p.PLEScratch+3, p.PLEGate)
 		assert.Equal(t, p.PLEGate+512, p.HiddenOut)
 		assert.Equal(t, p.HiddenOut+4, p.FinalNormWeights)
 		assert.Equal(t, p.FinalNormWeights+4, p.TokenIds)
@@ -62,10 +61,10 @@ func TestCreateActivationMemoryPlan(t *testing.T) {
 	})
 
 	t.Run("Gemma-4 E4B shaped plan feeds a layer program at the planned offsets", func(t *testing.T) {
-		mem := CreateActivationMemoryPlan(2048, 8192, 16, 8, 128, 4096, 1)
+		mem := CreateActivationMemoryPlan(2048, 8192, 16, 8, 128, 48*256, 1)
 
 		// Regions are laid out in a fixed order, so the offsets must ascend.
-		ordered := []uint64{mem.HiddenIn, mem.NormIn, mem.ActQ, mem.ActK, mem.ActV, mem.AttnScores, mem.AttnProbs,
+		ordered := []uint64{mem.HiddenIn, mem.NormIn, mem.ActQ, mem.ActK, mem.ActV, mem.AttnScores,
 			mem.AttnOut, mem.PostAttnNorm, mem.FFNIn, mem.FFNGate, mem.FFNUp, mem.FFNActOut, mem.FFNDownOut,
 			mem.PLEScratch, mem.PLEGate, mem.HiddenOut}
 		for i := 1; i < len(ordered); i++ {

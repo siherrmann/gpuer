@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/siherrmann/gpuer/backend"
 )
 
 func TestDriver_SetModuleKernels(t *testing.T) {
@@ -156,12 +158,29 @@ func TestDriver_MoEWMMA(t *testing.T) {
 	matrixUnitCases(t, func(d *Driver) bool { return d.MoEWMMA() })
 }
 
-func TestDriver_MoEWMMA2(t *testing.T) {
-	matrixUnitCases(t, func(d *Driver) bool { return d.MoEWMMA2() })
+func TestDriver_MoECaps(t *testing.T) {
+	t.Run("a module without the expert family has the base", func(t *testing.T) {
+		assert.Equal(t, backend.MoEBaseCaps(), NewDriver().MoECaps())
+	})
+	t.Run("a module with it has every expert kernel", func(t *testing.T) {
+		d := NewDriver()
+		d.SetModuleKernels([]byte(".visible .entry moe_up_bf16_icb_kernel(\n"))
+		assert.Equal(t, backend.MoEAllCaps(), backend.MoECapsOf(d))
+	})
 }
 
 func TestDriver_Conv2DWMMA(t *testing.T) {
 	matrixUnitCases(t, func(d *Driver) bool { return d.Conv2DWMMA() })
+}
+
+func TestDriver_StreamKernels(t *testing.T) {
+	t.Run("follows the loaded module", func(t *testing.T) {
+		d := NewDriver()
+		d.SetModuleKernels([]byte(".target sm_80\n" + attnEntries))
+		assert.False(t, d.StreamKernels())
+		d.SetModuleKernels([]byte(".target sm_80\n.visible .entry stream_read_kernel(\n"))
+		assert.True(t, d.StreamKernels())
+	})
 }
 
 func TestDriver_PadRowSkip(t *testing.T) {
@@ -183,8 +202,4 @@ func TestDriver_WideBatchGrid(t *testing.T) {
 		d.SetModuleKernels([]byte(".target sm_80\n" + attnEntries))
 		assert.Equal(t, 64, d.WideBatchGrid())
 	})
-}
-
-func TestDriver_MoEWMMABlockK(t *testing.T) {
-	matrixUnitCases(t, func(d *Driver) bool { return d.MoEWMMABlockK() })
 }

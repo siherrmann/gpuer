@@ -1000,8 +1000,16 @@ func TestDriver_MoEWMMA(t *testing.T) {
 	wmmaCases(t, func(d *Driver) bool { return d.MoEWMMA() })
 }
 
-func TestDriver_MoEWMMA2(t *testing.T) {
-	wmmaCases(t, func(d *Driver) bool { return d.MoEWMMA2() })
+func TestDriver_StreamKernels(t *testing.T) {
+	t.Run("every module carries them", func(t *testing.T) {
+		assert.True(t, NewDriver().StreamKernels())
+	})
+}
+
+func TestDriver_MoECaps(t *testing.T) {
+	t.Run("has every expert kernel", func(t *testing.T) {
+		assert.Equal(t, backend.MoEAllCaps(), backend.MoECapsOf(NewDriver()))
+	})
 }
 
 func TestDriver_TreeAttention(t *testing.T) {
@@ -1020,10 +1028,6 @@ func TestDriver_DenseGEMVRowBlocks(t *testing.T) {
 	t.Run("is enabled", func(t *testing.T) {
 		assert.True(t, NewDriver().DenseGEMVRowBlocks())
 	})
-}
-
-func TestDriver_MoEWMMABlockK(t *testing.T) {
-	wmmaCases(t, func(d *Driver) bool { return d.MoEWMMABlockK() })
 }
 
 func TestDriver_ensureCurrent(t *testing.T) {

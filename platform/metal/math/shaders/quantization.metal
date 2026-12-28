@@ -84,7 +84,7 @@ kernel void dequantize_kernel(
 
 
 // Dequantises one embedding-table row into out[0..embDim) times scaleFactor, cooperatively by (tId, tgSize) workers.
-// table: quantised rows of [vocab, embDim]; out: [embDim] f32 write; tokenID: row (negative = 0); embDim: row width; quantType: 0 Q4_0, 1 Q8_0, 4 FP16, 12/13/14 Q4_K/Q5_K/Q6_K, 30 BF16, 142 PQ2_0, anything else fp32; scaleFactor: output multiplier; tId, tgSize: worker index and count.
+// table: quantised rows of [vocab, embDim]; out: [embDim] f32 write; tokenID: row (negative = 0); embDim: row width; quantType: 0 Q4_0, 1 Q8_0, 4 FP16, 12/13/14 Q4_K/Q5_K/Q6_K, 30 BF16, 33 Q4_1, 142 PQ2_0, anything else fp32; scaleFactor: output multiplier; tId, tgSize: worker index and count.
 // Launch: one threadgroup per row with (thread index, threadgroup size).
 inline void mg_quantized_embedding_lookup_op(device const uchar* table , device float* out , int tokenID , int embDim , int quantType , float scaleFactor , uint tId , uint tgSize) {
     if (tokenID < 0) tokenID = 0;
@@ -117,6 +117,16 @@ inline void mg_quantized_embedding_lookup_op(device const uchar* table , device 
                     out[p] = (float)((int8_t)blockPtr[2 + i]) * scale;
                 }
             }
+        }
+    } else if (quantType == 33) { // q4_1: half scale + half minimum + 16 nibble bytes = 20 bytes/32 elems
+        device const uchar* rowPtr = table + (size_t)tokenID * (size_t)((embDim + 31) / 32) * 20;
+        for (int p = (int)tId; p < embDim; p += (int)tgSize) {
+            device const uchar* bp = rowPtr + (size_t)(p >> 5) * 20;
+            float d = (float)*((device const half*)bp);
+            float m = (float)*((device const half*)(bp + 2));
+            int e = p & 31;
+            int nibble = (e < 16) ? (bp[4 + e] & 0x0F) : (bp[4 + e - 16] >> 4);
+            out[p] = ((float)nibble * d + m) * scaleFactor;
         }
     } else if (quantType == 142) { // pq2_0 (see mg_gemv_pq2_0 for the layout)
         int numBlocks = (embDim + 127) / 128;

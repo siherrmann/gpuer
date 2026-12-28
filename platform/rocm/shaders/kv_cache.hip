@@ -287,8 +287,7 @@ extern "C" __global__ void kv_shift_k_kernel(
     const int nwarps = blockDim.x >> 5;
     for (int b = warp; b < hd / 32; b += nwarps) {
         const float val = v[b * 32 + lane];
-        float amax = fabsf(val);
-        for (int off = 16; off > 0; off >>= 1) amax = fmaxf(amax, __shfl_xor(amax, off, 32));
+        const float amax = mg_max32(fabsf(val));
         const float scale = amax / 127.0f;
         const float inv = (scale > 0.0f) ? (1.0f / scale) : 0.0f;
         int q = (int)roundf(val * inv);

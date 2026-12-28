@@ -336,9 +336,40 @@ func TestProgramBuilder_RoPEAdvanced(t *testing.T) {
 		op := only(t, NewProgramBuilder().RoPEAdvanced(1, 2, 8, 4, 128, RoPEConfig{Mode: RO_PE_NEO_X, BatchedDecode: true}))
 		assert.Equal(t, uint32(RO_PE_NEO_X)|RO_PE_BATCHED_DECODE_BIT, op.Flags)
 	})
+	t.Run("leading dims rotate by one position per row", func(t *testing.T) {
+		op := only(t, NewProgramBuilder().RoPEAdvanced(1, 2, 8, 4, 128, RoPEConfig{Mode: RO_PE_LEADING, RotaryDim: 32, BatchedDecode: true}))
+		assert.Equal(t, uint32(RO_PE_LEADING)|RO_PE_BATCHED_DECODE_BIT, op.Flags)
+		assert.Equal(t, float32(32), op.ScalarParam2)
+		assert.Zero(t, op.Pad)
+	})
+	t.Run("leading dims carry the axes of three-axis positions", func(t *testing.T) {
+		op := only(t, NewProgramBuilder().RoPEAdvanced(1, 2, 8, 4, 128, RoPEConfig{Mode: RO_PE_LEADING, RotaryDim: 64, AxisPairs: [2]int{12, 10}, AxisRows: 7}))
+		assert.Equal(t, [8]uint32{10, 10, 7}, op.Pad)
+	})
 	t.Run("fused K cache wins over batched decode", func(t *testing.T) {
 		op := only(t, NewProgramBuilder().RoPEAdvanced(1, 2, 8, 4, 128, RoPEConfig{Mode: RO_PE_NEO_X, FuseKCache: true, BatchedDecode: true}))
 		assert.Zero(t, op.Flags&RO_PE_BATCHED_DECODE_BIT)
+	})
+}
+
+func TestRoPEConfig_axisPad(t *testing.T) {
+	t.Run("no axes leave the words empty", func(t *testing.T) {
+		pad, err := RoPEConfig{Mode: RO_PE_LEADING}.axisPad(64)
+		require.NoError(t, err)
+		assert.Zero(t, pad)
+	})
+	t.Run("what the rotation cannot do is refused", func(t *testing.T) {
+		for name, cfg := range map[string]RoPEConfig{
+			"axes of another mode":     {Mode: RO_PE_NEO_X, AxisPairs: [2]int{12, 10}, AxisRows: 1},
+			"a fused K store":          {Mode: RO_PE_LEADING, FuseKCache: true},
+			"more pairs than the dims": {Mode: RO_PE_LEADING, AxisPairs: [2]int{24, 10}, AxisRows: 1},
+			"axes without rows":        {Mode: RO_PE_LEADING, AxisPairs: [2]int{12, 10}},
+		} {
+			_, err := cfg.axisPad(64)
+			require.Errorf(t, err, "%s", name)
+		}
+		_, err := RoPEConfig{Mode: RO_PE_LEADING}.axisPad(63)
+		require.Error(t, err, "odd dims")
 	})
 }
 

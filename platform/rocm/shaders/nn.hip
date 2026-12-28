@@ -2225,7 +2225,7 @@ __device__ __forceinline__ float mg_ple_q5k_weight(const unsigned char* sbPtr, i
 // v: per-lane partial value.
 // Wave-level helper, no launch geometry.
 __device__ __forceinline__ float mg_nn_wave_sum_all(float v) {
-    return mg_warp_reduce_sum_all(v);
+    return mg_warp_reduce_sum(v);
 }
 
 // Gemma-4 per-layer-embedding update: for each (position, layer) a pleDim-wide slice of hidden . W^T (x projScale) is RMS-normalised with gamma, the dequantised token-embedding slice (x sqrt(pleDim)) is added and the sum is scaled by 1/sqrt(2).

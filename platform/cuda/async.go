@@ -3,6 +3,7 @@ package cuda
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
@@ -168,6 +169,7 @@ func (d *Driver) EventElapsedMs(start, stop uintptr) (float32, error) {
 }
 
 // FreeMemory reports the device's free and total memory in bytes (0, 0 when unavailable).
+// On Windows the runtime does not count what other programs hold, so that is taken off, as measured by the first call.
 func (d *Driver) FreeMemory() (free, total int64) {
 	if CuMemGetInfo == nil {
 		return 0, 0
@@ -177,7 +179,8 @@ func (d *Driver) FreeMemory() (free, total int64) {
 	if res := CuMemGetInfo(&f, &t); res != 0 {
 		return 0, 0
 	}
-	return int64(f), int64(t)
+	d.othersOnce.Do(func() { d.others = backend.VideoMemoryOfOthers(int64(t)) })
+	return max(0, int64(f)-d.others), int64(t)
 }
 
 // AllocatedMemory reports the device memory in use, total minus free from cuMemGetInfo: device-wide, the runtime has no
@@ -186,6 +189,12 @@ func (d *Driver) AllocatedMemory() int64 {
 	free, total := d.FreeMemory()
 	return total - free
 }
+
+// hostPinned counts the bytes of all AllocPinned ranges of the process.
+var hostPinned atomic.Int64
+
+// PinnedBytes is how much AllocPinned memory the process holds.
+func (d *Driver) PinnedBytes() int64 { return hostPinned.Load() }
 
 // AllocPinned allocates pinned host memory with cuMemHostAlloc (portable|devicemap) and returns it together with the
 // device-visible address. Memory is released by FreePinned or, at the latest, by Driver.Close.
@@ -215,6 +224,7 @@ func (d *Driver) AllocPinned(size int64) ([]byte, backend.DevicePtr, error) {
 	}
 	d.hostAllocs[p] = uintptr(size)
 	d.modMu.Unlock()
+	hostPinned.Add(size)
 	return unsafe.Slice((*byte)(p), size), CudaDevicePtr{addr: va, size: size}, nil
 }
 
@@ -225,7 +235,7 @@ func (d *Driver) FreePinned(b []byte) error {
 	}
 	p := unsafe.Pointer(&b[0])
 	d.modMu.Lock()
-	_, ok := d.hostAllocs[p]
+	size, ok := d.hostAllocs[p]
 	delete(d.hostAllocs, p)
 	d.modMu.Unlock()
 	if !ok {
@@ -235,6 +245,7 @@ func (d *Driver) FreePinned(b []byte) error {
 	if res := CuMemFreeHost(p); res != 0 {
 		return fmt.Errorf("cuMemFreeHost failed: code %d", res)
 	}
+	hostPinned.Add(-int64(size))
 	return nil
 }
 
@@ -246,7 +257,9 @@ func (d *Driver) freeAllPinnedAllocs() {
 	if CuMemFreeHost == nil {
 		return
 	}
-	for p := range m {
-		CuMemFreeHost(p)
+	for p, size := range m {
+		if CuMemFreeHost(p) == 0 {
+			hostPinned.Add(-int64(size))
+		}
 	}
 }

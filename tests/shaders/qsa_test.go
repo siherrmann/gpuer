@@ -59,14 +59,24 @@ func TestQSAGroupKeyParity(t *testing.T) {
 	gain := harness.GenerateRandomFloats(60002, hd, -0.5, 0.5)
 	// Two sequences of five rows: the rows ending a group (3, 7, 11, 39) write a key, the others nothing.
 	pos := []int32{3, 4, 5, 6, 7, 8, 9, 10, 11, 39}
+	blockPos := make([]int32, 3*len(pos)) // T, H, W of the first token of every row's group; that of position 39 lies in an earlier tile
+	for i := range blockPos {
+		blockPos[i] = int32(i * 37 % 101)
+	}
 	for _, f := range qsaFormats {
-		t.Run("format_"+f, func(t *testing.T) {
-			in := qsaPack(f, raw)
-			b := []buf{bf(in), bf(make([]float32, len(in))), bf(gain), bi(qsaState(slots, slots*hd, 5))}
-			a := []any{uint32(len(pos)), uint32(hd), uint32(G), uint32(rot), float32(1e7), float32(1e-6), uint32(0), bi(pos)}
-			g, c := p.run(t, string(backend.QSAGroupKeyKernel(f)), [3]uint32{uint32(len(pos)), 1, 1}, [3]uint32{32, 1, 1}, b, a, 1)
-			requireClose(t, qsaUnpack(f, g), qsaUnpack(f, c), 2e-2)
-		})
+		for name, axes := range map[string][3]uint32{"": {}, ", three axes": {uint32(len(pos)), 11, 10}} {
+			t.Run("format_"+f+name, func(t *testing.T) {
+				in := qsaPack(f, raw)
+				b := []buf{bf(in), bf(make([]float32, len(in))), bf(gain), bi(qsaState(slots, slots*hd, 5))}
+				a := []any{uint32(len(pos)), uint32(hd), uint32(G), uint32(rot), float32(1e7), float32(1e-6), uint32(0), axes[0], axes[1], axes[2], bi(pos), bi(blockPos)}
+				g, c := p.run(t, string(backend.QSAGroupKeyKernel(f)), [3]uint32{uint32(len(pos)), 1, 1}, [3]uint32{32, 1, 1}, b, a, 1)
+				tol := 2e-2
+				if f == "" {
+					tol = 1e-4
+				}
+				requireClose(t, qsaUnpack(f, g), qsaUnpack(f, c), tol)
+			})
+		}
 	}
 }
 

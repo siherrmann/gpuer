@@ -14,10 +14,11 @@ import (
 // math/shaders); there is no second, separately compiled library any more (W35). UNTESTED ON APPLE HARDWARE.
 //
 // Deliberately NOT reported (the GPU families these accelerate have no Metal counterpart; core/engine/compile then emits the
-// portable decode-form kernels, which cover prefill rows too): FlashPrefillWMMA, MoEWMMA, MoEWMMA2, Conv2DWMMA.
+// portable decode-form kernels, which cover prefill rows too): FlashPrefillWMMA, MoEWMMA, Conv2DWMMA. Nor MoECaps: the expert
+// kernels here read q4_1 and the tiered units, which is backend.MoEBaseCaps.
 //
-// MoEGroupedQ41 is this backend's own answer to the last of those: not the moe_*_wmma_* contract (a token-window grid
-// and inDim % 256), but a grouped GEMM over each expert's pair list, which is the shape a 128-expert top-8 routing
+// MoEGroupedQ41 is this backend's own answer to MoEWMMA: not the moe_*_wmma_* contract (a token-window grid
+// over 128 pairs), but a grouped GEMM over each expert's pair list, which is the shape a 128-expert top-8 routing
 // actually has. See backend/kernelNamesMoEGrouped.go for the measurements that gate it. MoEGroupedTier is the same
 // form for the tiered expert units.
 

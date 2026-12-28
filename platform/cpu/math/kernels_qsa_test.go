@@ -27,9 +27,9 @@ func qsaTopRef(scores []float32, budget int) map[int]bool {
 	return top
 }
 
-// qsaKeyRef is the group key of raw rows [first, first+G) of hd floats: mean, RMS norm with (1 + gain), NeoX rope over
-// rot dims at position first, all in float64.
-func qsaKeyRef(raw []float32, first, G, hd, rot int, gain []float32, eps, theta float64) []float64 {
+// qsaKeyRef is the group key of raw rows [first, first+G) of hd floats: mean, RMS norm with (1 + gain), rope over the
+// leading rot dims with frequency i at position pos(i), all in float64.
+func qsaKeyRef(raw []float32, first, G, hd, rot int, gain []float32, eps, theta float64, pos func(i int) int32) []float64 {
 	x := make([]float64, hd)
 	for j := 0; j < G; j++ {
 		for d := 0; d < hd; d++ {
@@ -46,7 +46,7 @@ func qsaKeyRef(raw []float32, first, G, hd, rot int, gain []float32, eps, theta 
 	}
 	out := append([]float64(nil), x...)
 	for i := 0; i < rot/2; i++ {
-		ang := float64(first) / math.Pow(theta, float64(2*i)/float64(rot))
+		ang := float64(pos(i)) / math.Pow(theta, float64(2*i)/float64(rot))
 		out[i] = x[i]*math.Cos(ang) - x[i+rot/2]*math.Sin(ang)
 		out[i+rot/2] = x[i+rot/2]*math.Cos(ang) + x[i]*math.Sin(ang)
 	}
@@ -193,7 +193,7 @@ func TestQsaGroupKey(t *testing.T) {
 		out := make([]float32, len(raw))
 		pos := []int32{3, 5, 7, 11}
 		require.NoError(t, callKernel(t, string(backend.KERNEL_QSA_GROUP_KEY), [3]uint32{4, 1, 1}, g1x1,
-			f32Ptr(raw), f32Ptr(out), f32Ptr(gain), u32Ptr(state), 4, hd, G, rot, float32(theta), float32(eps), 0, i32Ptr(pos)))
+			f32Ptr(raw), f32Ptr(out), f32Ptr(gain), u32Ptr(state), 4, hd, G, rot, float32(theta), float32(eps), 0, 0, 0, 0, i32Ptr(pos)))
 		for r, p := range pos {
 			base := (r / 2) * slots * hd
 			row := out[base+int(p)*hd : base+int(p+1)*hd]
@@ -201,7 +201,7 @@ func TestQsaGroupKey(t *testing.T) {
 				assert.Equal(t, make([]float32, hd), row, "row %d ends no group", r)
 				continue
 			}
-			want := qsaKeyRef(raw[base:], int(p)+1-G, G, hd, rot, gain, eps, theta)
+			want := qsaKeyRef(raw[base:], int(p)+1-G, G, hd, rot, gain, eps, theta, func(int) int32 { return p + 1 - G })
 			kaClose(t, "group key", row, want, 1e-5)
 		}
 	})
@@ -220,10 +220,10 @@ func TestQsaGroupKey(t *testing.T) {
 		copy(rawPtr.Bytes(), qraw)
 		outPtr := f32Ptr(make([]float32, len(qout)/4))
 		require.NoError(t, callKernel(t, string(backend.KERNEL_QSA_GROUP_KEY_Q8_0), g1x1, g1x1,
-			rawPtr, outPtr, f32Ptr(gain), u32Ptr(state), 1, hd, G, rot, float32(theta), float32(eps), 0, i32Ptr([]int32{7})))
+			rawPtr, outPtr, f32Ptr(gain), u32Ptr(state), 1, hd, G, rot, float32(theta), float32(eps), 0, 0, 0, 0, i32Ptr([]int32{7})))
 		got := make([]float32, hd)
 		qsaPlane{q: outPtr.Bytes(), quant: "q8_0", hd: hd}.read(7*hd, got)
-		want := qsaKeyRef(deq, 4, G, hd, rot, gain, eps, theta)
+		want := qsaKeyRef(deq, 4, G, hd, rot, gain, eps, theta, func(int) int32 { return 4 })
 		for i := range want {
 			assert.InDelta(t, want[i], got[i], 0.05, "element %d", i)
 		}
@@ -231,24 +231,50 @@ func TestQsaGroupKey(t *testing.T) {
 
 	t.Run("refuses rotary dims beyond the head", func(t *testing.T) {
 		err := callKernel(t, string(backend.KERNEL_QSA_GROUP_KEY), g1x1, g1x1,
-			f32Ptr(raw), f32Ptr(make([]float32, len(raw))), f32Ptr(gain), u32Ptr(state), 1, hd, G, hd+2, float32(theta), float32(eps), 0, i32Ptr([]int32{3}))
+			f32Ptr(raw), f32Ptr(make([]float32, len(raw))), f32Ptr(gain), u32Ptr(state), 1, hd, G, hd+2, float32(theta), float32(eps), 0, 0, 0, 0, i32Ptr([]int32{3}))
 		require.Error(t, err)
+	})
+
+	t.Run("three axes, at the first token of a group that an earlier tile holds", func(t *testing.T) {
+		const pairsH, pairsW = 5, 3
+		pos := []int32{6, 7, 8, 11} // two sequences of two rows, neither has the start of the group it completes
+		blockPos := []int32{0, 3, 0, 5, 0, 40, 0, 900, 0, 70, 0, 2}
+		out := make([]float32, len(raw))
+		require.NoError(t, callKernel(t, backend.KERNEL_QSA_GROUP_KEY, [3]uint32{4, 1, 1}, g1x1, f32Ptr(raw), f32Ptr(out), f32Ptr(gain), u32Ptr(state),
+			4, hd, G, rot, float32(theta), float32(eps), 0, 4, pairsH, pairsW, i32Ptr(pos), i32Ptr(blockPos)))
+		for _, r := range []int{1, 3} {
+			base, p := r/2*slots*hd, int(pos[r])
+			want := qsaKeyRef(raw[base:], p+1-G, G, hd, rot, gain, eps, theta, func(i int) int32 { return blockPos[ropeAxis(i, pairsH, pairsW)*4+r] })
+			kaClose(t, "group key", out[base+p*hd:base+(p+1)*hd], want, 1e-5)
+		}
+	})
+
+	t.Run("refuses three axes without the positions of the groups", func(t *testing.T) {
+		err := callKernel(t, backend.KERNEL_QSA_GROUP_KEY, g1x1, g1x1, f32Ptr(raw), f32Ptr(make([]float32, len(raw))), f32Ptr(gain), u32Ptr(state),
+			1, hd, G, rot, float32(theta), float32(eps), 0, 1, 5, 3, i32Ptr([]int32{3}), i32Ptr([]int32{0, 0}))
+		require.ErrorContains(t, err, "blockPos")
 	})
 }
 
 func TestQsaRope(t *testing.T) {
 	t.Run("position zero leaves the vector alone", func(t *testing.T) {
 		x := []float32{1, 2, 3, 4, 5}
-		qsaRope(x, 4, 0, 10000)
+		qsaRope(x, 4, 10000, func(int) int { return 0 })
 		assert.Equal(t, []float32{1, 2, 3, 4, 5}, x)
 	})
 
 	t.Run("rotates dim i with dim i + rot/2 and leaves the rest", func(t *testing.T) {
 		x := []float32{1, 0, 0, 0, 7}
-		qsaRope(x, 4, 3, 10000)
+		qsaRope(x, 4, 10000, func(int) int { return 3 })
 		assert.InDelta(t, math.Cos(3), x[0], 1e-6)
 		assert.InDelta(t, math.Sin(3), x[2], 1e-6)
 		assert.Equal(t, float32(7), x[4])
+	})
+
+	t.Run("every frequency at its own position", func(t *testing.T) {
+		x := []float32{1, 1, 0, 0}
+		qsaRope(x, 4, 1, func(i int) int { return 3 * i })
+		assert.InDeltaSlice(t, []float64{1, math.Cos(3), 0, math.Sin(3)}, x, 1e-6)
 	})
 }
 

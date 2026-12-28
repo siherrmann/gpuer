@@ -29,7 +29,6 @@ type ActivationMemoryPlan struct {
 	ActK              uint64
 	ActV              uint64
 	AttnScores        uint64
-	AttnProbs         uint64
 	AttnOut           uint64
 	PostAttnNorm      uint64
 	FFNIn             uint64
@@ -38,7 +37,7 @@ type ActivationMemoryPlan struct {
 	FFNActOut         uint64
 	FFNDownOut        uint64
 	PLEScratch        uint64
-	PLEGate           uint64 // the per-layer embedding gate, at most 512 per token
+	PLEGate           uint64 // the per-layer embedding gate, at most pleGateFloats per token
 	HiddenOut         uint64
 	FinalNormWeights  uint64
 	GridBarrierOffset uint32
@@ -56,7 +55,17 @@ type ActivationMemoryPlan struct {
 	MoEY       uint64
 }
 
-func CreateActivationMemoryPlan(hiddenDim, intermediateDim, nHeads, nKVHeads, headDim, maxSeqLen int, batchSize int) ActivationMemoryPlan {
+const (
+	// attnSplits is into how many parts the decode attention kernels split a head's keys; each part leaves headDim+2
+	// floats per row.
+	attnSplits = 16
+	// pleGateFloats is the widest gate of a per-layer embedding.
+	pleGateFloats = 512
+)
+
+// CreateActivationMemoryPlan lays out the activations of batchSize rows. The dimensions are the largest of any layer;
+// pleFloats is what the per-layer embeddings of a row take, 0 for a model without them.
+func CreateActivationMemoryPlan(hiddenDim, intermediateDim, nHeads, nKVHeads, headDim, pleFloats int, batchSize int) ActivationMemoryPlan {
 	if batchSize <= 0 {
 		batchSize = 1
 	}
@@ -74,9 +83,7 @@ func CreateActivationMemoryPlan(hiddenDim, intermediateDim, nHeads, nKVHeads, he
 	p.ActV = uint64(curr)
 	curr += uint32(nKVHeads * headDim * batchSize)
 	p.AttnScores = uint64(curr)
-	curr += uint32(nHeads * maxSeqLen * batchSize)
-	p.AttnProbs = uint64(curr)
-	curr += uint32(nHeads * maxSeqLen * batchSize)
+	curr += uint32(nHeads * attnSplits * (headDim + 2) * batchSize)
 	p.AttnOut = uint64(curr)
 	curr += uint32(nHeads * headDim * batchSize)
 	p.PostAttnNorm = uint64(curr)
@@ -92,9 +99,9 @@ func CreateActivationMemoryPlan(hiddenDim, intermediateDim, nHeads, nKVHeads, he
 	p.FFNDownOut = uint64(curr)
 	curr += uint32(hiddenDim * batchSize)
 	p.PLEScratch = uint64(curr)
-	curr += uint32(48 * 512 * batchSize)
+	curr += uint32(pleFloats * batchSize)
 	p.PLEGate = uint64(curr)
-	curr += uint32(512 * batchSize)
+	curr += uint32(pleGateFloats * batchSize)
 	p.HiddenOut = uint64(curr)
 	curr += uint32(hiddenDim * batchSize)
 	p.FinalNormWeights = uint64(curr)
@@ -207,6 +214,10 @@ type VMBuffers struct {
 	// MRoPEPositions: see compile.PlannedBuffers.MRoPEPositions -- set only for an
 	// image-bearing prefill program (program.OP_M_RO_PE_ROTATE present); nil otherwise.
 	MRoPEPositions backend.DevicePtr
+
+	// MRoPEBlockPositions: see compile.PlannedBuffers.MRoPEBlockPositions -- set only for a program with a QSA group key
+	// that rotates by three-axis positions; nil otherwise.
+	MRoPEBlockPositions backend.DevicePtr
 
 	// AttnMass: see compile.PlannedBuffers.AttnMass -- set only for a prefill program built with the attention measurement tap.
 	AttnMass backend.DevicePtr

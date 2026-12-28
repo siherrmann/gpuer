@@ -4,6 +4,9 @@
 [![Go Coverage](https://github.com/siherrmann/gpuer/wiki/coverage.svg)](https://raw.githack.com/wiki/siherrmann/gpuer/coverage.html)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/siherrmann/gpuer/blob/main/LICENSE)
 
+
+<p align="center"><img src=".github/assets/gpuer.svg" alt="gpuer" width="320"></p>
+
 A GPU math and inference platform in pure Go, with no cgo, over Metal, CUDA,
 ROCm and a portable CPU backend.
 

@@ -2,6 +2,7 @@ package graph
 
 import (
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -113,21 +114,18 @@ func (g *Dyn) Decay(f, eps float32) {
 	}
 }
 
-// Remove deletes all edges of node u (forgetting).
+// Remove deletes all edges of node u (forgetting). It looks at every row: the degree cap of u may have evicted an edge its
+// neighbour still has.
 func (g *Dyn) Remove(u int32) {
-	for _, e := range g.adj[u] {
-		a := g.adj[e.To]
-		for i := range a {
-			if a[i].To == u {
-				a[i] = a[len(a)-1]
-				g.adj[e.To] = a[:len(a)-1]
-				g.edges--
-				break
-			}
-		}
-	}
 	g.edges -= len(g.adj[u])
 	g.adj[u] = nil
+	for v, a := range g.adj {
+		if i := slices.IndexFunc(a, func(e Edge) bool { return e.To == u }); i >= 0 {
+			a[i] = a[len(a)-1]
+			g.adj[v] = a[:len(a)-1]
+			g.edges--
+		}
+	}
 }
 
 // CSR32 is the compact device layout: Off[n+1], To[nnz] int32, W[nnz] float32.

@@ -219,6 +219,35 @@ func TestWrapF32(t *testing.T) {
 
 }
 
+func TestRopeAxial(t *testing.T) {
+	t.Run("pairs of neighbours, rows on the even and columns on the odd frequencies", func(t *testing.T) {
+		const rows, heads, dim, theta = 7, 3, 16, 10000.0
+		hPos, wPos := []int32{0, 0, 1, 2, 5, 40, 109}, []int32{0, 1, 0, 3, 5, 109, 40}
+		x := keRand(33, rows*heads*dim, 2)
+		want := keF64(x)
+		for i := 0; i < len(x); i += 2 {
+			pair, pos := i%dim/2, hPos[i/(heads*dim)]
+			exponent := 4 * pair // of theta^(-1/dim)
+			if pair >= dim/4 {
+				pos, exponent = wPos[i/(heads*dim)], 4*(pair-dim/4)+2
+			}
+			sin, cos := math.Sincos(float64(pos) * math.Pow(theta, -float64(exponent)/dim))
+			want[i], want[i+1] = want[i]*cos-want[i+1]*sin, want[i]*sin+want[i+1]*cos
+		}
+		keRun(t, "rope_axial_kernel", [3]uint32{1, 1, 1}, [3]uint32{1, 1, 1}, f32Ptr(x), i32Ptr(hPos), i32Ptr(wPos),
+			int32(rows), int32(heads), int32(dim), float32(theta))
+		keClose(t, "x", x, want, 2e-5, 2e-5)
+	})
+	t.Run("head dim that does not split into two axes of pairs", func(t *testing.T) {
+		require.ErrorContains(t, callKernel(t, "rope_axial_kernel", [3]uint32{}, [3]uint32{}, f32Ptr(make([]float32, 6)), i32Ptr([]int32{0}), i32Ptr([]int32{0}),
+			int32(1), int32(1), int32(6), float32(1e4)), "multiple of 4")
+	})
+	t.Run("short buffer", func(t *testing.T) {
+		require.Error(t, callKernel(t, "rope_axial_kernel", [3]uint32{}, [3]uint32{}, f32Ptr(make([]float32, 4)), i32Ptr([]int32{0}), i32Ptr([]int32{0}),
+			int32(2), int32(1), int32(4), float32(1e4)))
+	})
+}
+
 func TestRotateHalf(t *testing.T) {
 	t.Run("vision rope2d kernel", func(t *testing.T) {
 		for _, c := range []struct{ seq, heads, hd int }{{6, 2, 16}, {37, 3, 64}, {5, 1, 8}} {

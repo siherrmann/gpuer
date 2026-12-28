@@ -173,6 +173,10 @@ func (d *Driver) CoreCount() int {
 	return runtime.NumCPU()
 }
 
+// StreamKernels reports the kernels of core/engine/program/streams.go (residual streams, the delta product and
+// attention over selected tokens).
+func (d *Driver) StreamKernels() bool { return true }
+
 func (d *Driver) Close() error {
 	return nil
 }

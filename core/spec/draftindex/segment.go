@@ -194,7 +194,17 @@ func (s *Segment) bound(pat []uint32, upper bool) (int, error) {
 	lo, hi := 0, ns
 	for lo < hi {
 		mid := (lo + hi) / 2
-		if pred(s.cmpSample(mid, pat)) {
+		c := s.cmpSample(mid, pat[:min(len(pat), sampleKey)])
+		if c == 0 && len(pat) > sampleKey { // the sample is too short to tell
+			at, err := s.saRun(mid*sampleEvery, 1)
+			if err != nil {
+				return 0, err
+			}
+			if c, err = s.cmpAt(int(at[0]), pat); err != nil {
+				return 0, err
+			}
+		}
+		if pred(c) {
 			hi = mid
 		} else {
 			lo = mid + 1

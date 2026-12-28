@@ -223,6 +223,16 @@ func TestDyn_Remove(t *testing.T) {
 		g.Remove(1)
 		assert.Equal(t, after, g.Edges())
 	})
+
+	t.Run("drops an edge only the neighbour still has", func(t *testing.T) {
+		g := dynPath()
+		g.edges -= len(g.adj[1])
+		g.adj[1] = nil // as if the degree cap had evicted them
+		g.Remove(1)
+		assert.Zero(t, g.Weight(0, 1))
+		assert.Zero(t, g.Weight(2, 1))
+		assert.Equal(t, 2, g.Edges())
+	})
 }
 
 func TestDyn_CSR(t *testing.T) {

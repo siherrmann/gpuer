@@ -31,6 +31,8 @@
 //	compileHyperConn.go     program.OP_RMS_NORM_GROUPED, program.OP_HC_MIX, program.OP_SIGMOID_GATED_ADD,
 //	                        program.OP_PLE_NGRAM_GATE
 //	compileQSA.go           program.OP_QSA_GROUP_KEY, program.OP_QSA_SCORE, program.OP_QSA_SELECT
+//	compileStreams.go       program.OP_CLAMPED_SQUARE_RELU, program.OP_STREAM_READ, program.OP_STREAM_WRITE,
+//	                        program.OP_DELTA_PRODUCT, program.OP_TOKEN_SELECT, program.OP_FLASH_ATTENTION_MASKED
 //	compileDiffusion.go     program.OP_GROUP_NORM, program.OP_UPSAMPLE_2_D, program.OP_CONV_2_D,
 //	                        program.OpSpatialCrossAttn, program.OpComputeEulerSchedule,
 //	                        program.OpConvTranspose2D, program.OpPool2D, program.OP_CFG_GUIDANCE,
@@ -139,6 +141,11 @@ type PlannedBuffers struct {
 	// computed.
 	MRoPEPositions backend.DevicePtr
 
+	// MRoPEBlockPositions: required by an OP_QSA_GROUP_KEY that rotates by three-axis positions, laid out like
+	// MRoPEPositions. Entry r is the (T, H, W) position of the first token of the compression group row r lies in,
+	// which may belong to an earlier tile; only the rows that complete a group read it.
+	MRoPEBlockPositions backend.DevicePtr
+
 	// HadamardSigns: float32 sign vectors program.OpHadamard multiplies with (Prism Hadamard-folded
 	// checkpoints); nil for every other model.
 	HadamardSigns backend.DevicePtr
@@ -223,7 +230,7 @@ func (b PlannedBuffers) SameBuffers(o PlannedBuffers) bool {
 		b.OutputRing == o.OutputRing && b.ReadyCount == o.ReadyCount && b.SeqPos == o.SeqPos &&
 		b.PLETokenEmbd == o.PLETokenEmbd && b.PLEModelProj == o.PLEModelProj && b.PLEProjNorm == o.PLEProjNorm &&
 		b.DeltaNetState == o.DeltaNetState && b.DeltaNetConvHistory == o.DeltaNetConvHistory &&
-		b.MRoPEPositions == o.MRoPEPositions && b.AttnMass == o.AttnMass && b.HadamardSigns == o.HadamardSigns && b.MoETable == o.MoETable && b.MoEUsage == o.MoEUsage && b.LoRA == o.LoRA && b.RowsPerSeq == o.RowsPerSeq
+		b.MRoPEPositions == o.MRoPEPositions && b.MRoPEBlockPositions == o.MRoPEBlockPositions && b.AttnMass == o.AttnMass && b.HadamardSigns == o.HadamardSigns && b.MoETable == o.MoETable && b.MoEUsage == o.MoEUsage && b.LoRA == o.LoRA && b.RowsPerSeq == o.RowsPerSeq
 }
 
 // CompiledProgram is a pre-recorded ICB plus the constants buffer it reads from
@@ -559,12 +566,8 @@ func CompileProgram(driver backend.GPUDriver, module backend.Module, prog *progr
 			if err := call(compileMoERoute); err != nil {
 				return nil, err
 			}
-		case program.OP_MOE_GATE_UP:
-			if err := call(compileMoEExpert(true)); err != nil {
-				return nil, err
-			}
-		case program.OP_MOE_DOWN:
-			if err := call(compileMoEExpert(false)); err != nil {
+		case program.OP_MOE_GATE_UP, program.OP_MOE_UP, program.OP_MOE_DOWN:
+			if err := call(compileMoEExpert); err != nil {
 				return nil, err
 			}
 		case program.OP_MOE_COMBINE:
@@ -618,6 +621,31 @@ func CompileProgram(driver backend.GPUDriver, module backend.Module, prog *progr
 			}
 		case program.OP_INKLING_LOOP_MIX:
 			if err := call(compileInklingLoopMix); err != nil {
+				return nil, err
+			}
+
+		case program.OP_CLAMPED_SQUARE_RELU:
+			if err := call(compileClampedSquareReLU); err != nil {
+				return nil, err
+			}
+		case program.OP_STREAM_READ:
+			if err := call(compileStreamRead); err != nil {
+				return nil, err
+			}
+		case program.OP_STREAM_WRITE:
+			if err := call(compileStreamWrite); err != nil {
+				return nil, err
+			}
+		case program.OP_DELTA_PRODUCT:
+			if err := call(compileDeltaProduct); err != nil {
+				return nil, err
+			}
+		case program.OP_TOKEN_SELECT:
+			if err := call(compileTokenSelect); err != nil {
+				return nil, err
+			}
+		case program.OP_FLASH_ATTENTION_MASKED:
+			if err := call(compileFlashAttentionMasked); err != nil {
 				return nil, err
 			}
 
@@ -804,6 +832,7 @@ func CompileProgram(driver backend.GPUDriver, module backend.Module, prog *progr
 	addPool("DeltaNetConvHistory", bufs.DeltaNetConvHistory)
 	addPool("SeqPos", bufs.SeqPos)
 	addPool("MRoPEPositions", bufs.MRoPEPositions)
+	addPool("MRoPEBlockPositions", bufs.MRoPEBlockPositions)
 	addPool("HadamardSigns", bufs.HadamardSigns)
 	addPool("MoETable", bufs.MoETable)
 	addPool("MoEUsage", bufs.MoEUsage)

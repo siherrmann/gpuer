@@ -187,7 +187,7 @@ extern "C" __global__ void dequantize_kernel(
 
 
 // Dequantises one embedding-table row into out[0..embDim) times scaleFactor, cooperatively by (tId, tgSize) workers; any launch geometry that covers the row once gives the same result.
-// table: quantised rows of [vocab, embDim]; out: [embDim] f32 write; tokenID: row (negative = 0); embDim: row width; quantType: 0 Q4_0, 1 Q8_0, 4 FP16, 12/13/14 Q4_K/Q5_K/Q6_K, 30 BF16, 142 PQ2_0, anything else raw fp32 (gpubase passes the raw backend.QuantType enum); scaleFactor: output multiplier; tId, tgSize: worker index and count.
+// table: quantised rows of [vocab, embDim]; out: [embDim] f32 write; tokenID: row (negative = 0); embDim: row width; quantType: 0 Q4_0, 1 Q8_0, 4 FP16, 12/13/14 Q4_K/Q5_K/Q6_K, 30 BF16, 33 Q4_1, 142 PQ2_0, anything else raw fp32 (gpubase passes the raw backend.QuantType enum); scaleFactor: output multiplier; tId, tgSize: worker index and count.
 // Launch: one block per row with (threadIdx, blockDim), or any grid with global thread id / count.
 __device__ __forceinline__ void mg_quantized_embedding_lookup_op(
     const unsigned char* table,
@@ -229,6 +229,15 @@ __device__ __forceinline__ void mg_quantized_embedding_lookup_op(
                     out[p] = (float)((signed char)blockPtr[2 + i]) * scale;
                 }
             }
+        }
+    } else if (quantType == 33) {
+        const unsigned char* rowPtr = table + (size_t)tokenID * (size_t)((embDim + 31) / 32) * 20;
+        for (int p = (int)tId; p < embDim; p += (int)tgSize) {
+            const unsigned char* bp = rowPtr + (size_t)(p >> 5) * 20;
+            float d = mg_half_to_float((unsigned short)bp[0] | ((unsigned short)bp[1] << 8));
+            float m = mg_half_to_float((unsigned short)bp[2] | ((unsigned short)bp[3] << 8));
+            int e = p & 31;
+            out[p] = ((float)((bp[4 + (e & 15)] >> (e >> 4 << 2)) & 15) * d + m) * scaleFactor;
         }
     } else if (quantType == 142) {
         int numBlocks = (embDim + 127) / 128;

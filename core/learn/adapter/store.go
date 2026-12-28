@@ -20,6 +20,7 @@ package adapter
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -87,16 +88,30 @@ func (s *Store) Dir() string { return s.dir }
 
 func (s *Store) indexPath() string { return filepath.Join(s.dir, "index.jsonl") }
 
+// appendJSONL adds v as a line of the file. What a crash left of an unfinished line is cut off first, or the new line would
+// become part of it.
 func (s *Store) appendJSONL(name string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(s.dir, name), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	old, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	end := bytes.LastIndexByte(old, '\n') + 1
+	if json.Valid(old[end:]) { // only its line break is missing
+		b = append([]byte{'\n'}, b...)
+	} else if end < len(old) {
+		if err := os.Truncate(f.Name(), int64(end)); err != nil {
+			return err
+		}
+	}
 	if _, err := f.Write(append(b, '\n')); err != nil {
 		return err
 	}

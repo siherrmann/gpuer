@@ -614,7 +614,7 @@ result = C.view(-1).numpy()
 
 	t.Run("QuantizedMatMulDenseBatchedNoDivideByZero", func(t *testing.T) {
 		const inDim, outDim = 256, 64
-		for _, m := range []int{2, 8, 16} {
+		for _, m := range []int{1, 2, 8, 16, 20} {
 			w := harness.GenerateRandomFloats(int64(m)+11, inDim*outDim, -0.2, 0.2)
 			in := harness.GenerateRandomFloats(int64(m)+12, m*inDim, -1.0, 1.0)
 
@@ -1046,6 +1046,37 @@ result = emb.numpy()
 				}
 			})
 		}
+	})
+
+	t.Run("Q4_1TableMatchesHost", func(t *testing.T) {
+		const vocab, embDim, scale = 6, 320, 2.5
+		table := q4_1Blocks(embDim, vocab, 8300)
+		ids := []int32{5, 0, 3}
+		dT, dIDs, dO := h.AllocAndUploadBytes(t, table), h.AllocAndUploadBytes(t, int32SliceToBytes(ids)), h.AllocDevice(t, int64(len(ids)*embDim*4))
+		defer func() {
+			for _, p := range []backend.DevicePtr{dT, dIDs, dO} {
+				_ = h.Driver.Free(p)
+			}
+		}()
+		check := func(t *testing.T, got []float32, id int32) {
+			row := table[int(id)*embDim/32*20:]
+			for i := range got {
+				assert.InDelta(t, q4_1Weight(row, i)*scale, got[i], 1e-5, "row %d, value %d", id, i)
+			}
+		}
+		t.Run("one row", func(t *testing.T) {
+			require.NoError(t, h.MathEng.EmbeddingLookup(h.Ctx, dT, dO, 5, embDim, backend.QUANT_Q_4_1, scale))
+			h.Synchronize(t)
+			check(t, h.DownloadFloats(t, dO, embDim), 5)
+		})
+		t.Run("a batch of rows", func(t *testing.T) {
+			require.NoError(t, h.MathEng.BatchEmbeddingLookup(h.Ctx, dT, dO, dIDs, len(ids), embDim, backend.QUANT_Q_4_1, scale))
+			h.Synchronize(t)
+			got := h.DownloadFloats(t, dO, len(ids)*embDim)
+			for i, id := range ids {
+				check(t, got[i*embDim:(i+1)*embDim], id)
+			}
+		})
 	})
 }
 

@@ -4,7 +4,7 @@ package math
 // gfx1200/1201) and the CDNA datacenter lineup (gfx900/906/908/90a/942) in one
 // fat HSACO so the embedded blob below runs unmodified on whichever of these
 // the end user has, with no per-user recompilation.
-//go:generate hipcc --genco -I.. --offload-arch=gfx900,gfx906,gfx908,gfx90a,gfx942,gfx1030,gfx1031,gfx1032,gfx1100,gfx1101,gfx1102,gfx1200,gfx1201 kernels.hip -o kernels.hsaco
+//go:generate hipcc --genco --offload-compress -I.. --offload-arch=gfx900,gfx906,gfx908,gfx90a,gfx942,gfx1030,gfx1031,gfx1032,gfx1100,gfx1101,gfx1102,gfx1200,gfx1201 kernels.hip -o kernels.hsaco
 
 import (
 	"unsafe"

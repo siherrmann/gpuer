@@ -337,7 +337,8 @@ func (g *Lazy) Channels(u, v int32) []float32 {
 }
 
 // Remove deletes all edges of node u (forgetting; the unit was purged). The removal is recorded as an Op with Ch = -1 and V = -1 while tracking, so a replay
-// of the recorded sequence reproduces the rows.
+// of the recorded sequence reproduces the rows. A row that kept u while u had dropped it (its row was full) still names u: finding it would mean reading
+// every stored row, so the caller must not treat an id in a row as a live node.
 func (g *Lazy) Remove(u int32) {
 	if g.track {
 		g.ops = append(g.ops, Op{U: u, V: -1, Ch: -1})

@@ -535,7 +535,7 @@ func embedRow(table []byte, tokenID, embDim int, qt backend.QuantType, dst []flo
 		dst = dst[:embDim]
 	}
 	switch qt {
-	case backend.QUANT_Q_4_0, backend.QUANT_Q_8_0, backend.QUANT_Q_4_K, backend.QUANT_Q_5_K, backend.QUANT_Q_6_K, backend.QUANT_PQ_2_0:
+	case backend.QUANT_Q_4_0, backend.QUANT_Q_4_1, backend.QUANT_Q_8_0, backend.QUANT_Q_4_K, backend.QUANT_Q_5_K, backend.QUANT_Q_6_K, backend.QUANT_PQ_2_0:
 		if be, _ := embedBlock(qt); len(dst) < embDim || (be > 0 && embDim%be != 0) {
 			padded := (embDim + be - 1) / be * be
 			tmp := make([]float32, padded)

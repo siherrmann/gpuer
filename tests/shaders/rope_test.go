@@ -2053,3 +2053,84 @@ func ropeInterleavedOracle(x []float32, heads, headDim, pos int, theta float64) 
 	}
 	return out
 }
+
+func TestRoPELeading(t *testing.T) {
+	p := newInklingPair(t)
+	const heads, kv, d, theta = 8, 2, 64, 10000.0
+	state := make([]int32, 16)
+	state[0] = 40
+	padded := make([]int32, 70) // positions nobody asks for
+	for i := range padded {
+		padded[i] = -1
+	}
+	three := []int32{1, 2, 3, 4, 5, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500}
+	for _, tc := range []struct {
+		name                       string
+		rows, rot, batched, stride int
+		pairsH, pairsW             int
+		positions                  []int32
+	}{
+		{"one row, part of the head", 1, 24, 0, 0, 0, 0, padded},
+		{"consecutive rows, whole head", 5, 64, 0, 0, 0, 0, padded},
+		{"own positions, padding stays", 5, 24, 1, 0, 0, 0, []int32{7, 900, -1, 0, 3}},
+		{"three axes", 5, 24, 0, 5, 4, 3, three},
+	} {
+		state := append([]int32(nil), state...)
+		state[3] = int32(tc.rows)
+		b := []buf{bf(harness.GenerateRandomFloats(9020, tc.rows*heads*d, -2, 2)), bf(harness.GenerateRandomFloats(9021, tc.rows*kv*d, -2, 2)), bi(state)}
+		a := []any{uint32(heads), uint32(kv), uint32(d), uint32(tc.rot), float32(theta), uint32(tc.batched), uint32(tc.stride), uint32(tc.pairsH), uint32(tc.pairsW), bi(tc.positions)}
+		for out, what := range []string{"q", "k"} {
+			t.Run(tc.name+", "+what, func(t *testing.T) {
+				g, c := p.run(t, backend.KERNEL_ROPE_LEADING, [3]uint32{uint32(heads*tc.rot/2+127) / 128, 1, 1}, [3]uint32{128, 1, 1}, b, a, out)
+				requireClose(t, g, c, 1e-4)
+			})
+		}
+	}
+	t.Run("rows spread over the grid", func(t *testing.T) {
+		wide, ok := p.gpu.Driver.(interface{ WideBatchGrid() int })
+		if !ok || wide.WideBatchGrid() <= 1 {
+			t.Logf("%s runs one block for all rows", p.gpu.Driver.Name())
+			return
+		}
+		const rows = 70
+		state := append([]int32(nil), state...)
+		state[3] = rows
+		b := []buf{bf(harness.GenerateRandomFloats(9022, rows*heads*d, -2, 2)), bf(harness.GenerateRandomFloats(9023, rows*kv*d, -2, 2)), bi(state)}
+		a := []any{uint32(heads), uint32(kv), uint32(d), uint32(24), float32(theta), uint32(0), uint32(0), uint32(0), uint32(0), bi(padded)}
+		g, c := p.run(t, backend.KERNEL_ROPE_LEADING, [3]uint32{1, uint32(wide.WideBatchGrid()), 1}, [3]uint32{128, 1, 1}, b, a, 0)
+		requireClose(t, g, c, 1e-4)
+	})
+}
+
+func TestRoPEAxial(t *testing.T) {
+	h := harness.New(t)
+	defer h.Close()
+
+	t.Run("pairs of neighbours, rows on the even and columns on the odd frequencies", func(t *testing.T) {
+		const rows, heads, dim, theta = 7, 3, 16, 10000.0
+		hPos, wPos := []int32{0, 0, 1, 2, 5, 40, 109}, []int32{0, 1, 0, 3, 5, 109, 40}
+		in := harness.GenerateRandomFloats(9010, rows*heads*dim, -2, 2)
+		want := make([]float64, len(in))
+		for i := 0; i < len(in); i += 2 {
+			pair, pos := i%dim/2, hPos[i/(heads*dim)]
+			exponent := 4 * pair // of theta^(-1/dim)
+			if pair >= dim/4 {
+				pos, exponent = wPos[i/(heads*dim)], 4*(pair-dim/4)+2
+			}
+			sin, cos := math.Sincos(float64(pos) * math.Pow(theta, -float64(exponent)/dim))
+			a, b := float64(in[i]), float64(in[i+1])
+			want[i], want[i+1] = a*cos-b*sin, a*sin+b*cos
+		}
+		dX, dH, dW := h.AllocAndUploadFloats(t, in), h.AllocAndUploadBytes(t, int32SliceToBytes(hPos)), h.AllocAndUploadBytes(t, int32SliceToBytes(wPos))
+		for _, p := range []backend.DevicePtr{dX, dH, dW} {
+			defer func() { _ = h.Driver.Free(p) }()
+		}
+		groups := uint32(rows*heads*dim/2+255) / 256
+		require.NoError(t, h.MathEng.DispatchKernel(h.Ctx, backend.KERNEL_ROPE_AXIAL, [3]uint32{groups, 1, 1}, [3]uint32{256, 1, 1},
+			[]backend.DevicePtr{dX, dH, dW}, []any{int32(rows), int32(heads), int32(dim), float32(theta)}))
+		h.Synchronize(t)
+		for i, got := range h.DownloadFloats(t, dX, len(in)) {
+			assert.InDelta(t, want[i], got, 2e-4, "value %d", i)
+		}
+	})
+}

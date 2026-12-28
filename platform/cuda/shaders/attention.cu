@@ -629,6 +629,21 @@ struct mg_attn_blk_q4_1 {
     unsigned char qs[16];
 };
 
+// Offsets a KV plane pointer by a float count, in units of the element type (overloaded per element type).
+// p: KV plane base; floats: offset in floats (a multiple of 32 for block types).
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ const float* mg_kv_at(const float* p, size_t floats) { return p + floats; }
+
+// q8_0 overload of mg_kv_at: advances by floats / 32 blocks.
+// p: q8_0 KV plane base; floats: offset in floats, a multiple of 32.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ const mg_attn_blk_q8_0* mg_kv_at(const mg_attn_blk_q8_0* p, size_t floats) { return p + (floats >> 5); }
+
+// q4_1 overload of mg_kv_at: advances by floats / 32 blocks.
+// p: q4_1 KV plane base; floats: offset in floats, a multiple of 32.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ const mg_attn_blk_q4_1* mg_kv_at(const mg_attn_blk_q4_1* p, size_t floats) { return p + (floats >> 5); }
+
 // Quantizes one 32-float block to q8_0 (scale = amax / 127, round half away from zero): the 32 lanes of a group each hold one element.
 // val: this lane's element; lane: lane 0..31; out: block write.
 // Helper for one 32-lane group, no launch geometry.

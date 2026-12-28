@@ -11,13 +11,13 @@ typedef float mg_act_v8f __attribute__((ext_vector_type(8)));
 // v: per-lane partial value.
 // Wave-level helper, no launch geometry.
 __device__ __forceinline__ float mg_act_wave_sum(float v) {
-    return mg_warp_reduce_sum_all(v);
+    return mg_warp_reduce_sum(v);
 }
 // Maximum of v across one wave; every lane receives the result.
 // v: per-lane value.
 // Wave-level helper, no launch geometry.
 __device__ __forceinline__ float mg_act_wave_max(float v) {
-    return mg_warp_reduce_max_all(v);
+    return mg_warp_reduce_max(v);
 }
 // Sum of v across the whole block; every thread receives the total.
 // v: per-thread partial value; red: shared scratch of at least 32 floats (one per wave).

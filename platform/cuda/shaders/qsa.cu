@@ -3,6 +3,7 @@
 
 #include "common.cu"
 #include "attention.cu"
+#include "rope.cu"
 
 // Loads four consecutive fp32 values of one index-plane row.
 // row: first float of the row read; d4: float4 index.
@@ -52,18 +53,19 @@ __device__ __forceinline__ bool mg_qsa_taken(float sc, unsigned int g, unsigned 
     return b > thr || (b == thr && g <= tie);
 }
 
-// Writes the key of the group a row completes (Qwen4 QSA indexer): mean of the group's raw keys, RMS-normalised with (1 + gain) (normType 0) or gain, rotated NeoX-style over rotaryDim dims at the group's first position, stored at the row's own slot of the V plane. UNIT is 1 for fp32 rows (T = float) and 32 for quantized blocks.
-// raw: index K plane read; out: index V plane write; gain: [headDim] f32 read; state: u32 state block read; pRows, pHeadDim (multiple of 32, <= 256), pGroupSize, pRotaryDim: shape; pTheta: rope base; pEps: norm epsilon; pNormType: gain mode; seqPos: [rows] i32 positions or null.
+// Writes the key of the group a row completes (Qwen4 QSA indexer): mean of the group's raw keys, RMS-normalised with (1 + gain) (normType 0) or gain, rotated over the leading rotaryDim dims (dim i with dim i + rotaryDim/2) at the group's first position, stored at the row's own slot of the V plane. UNIT is 1 for fp32 rows (T = float) and 32 for quantized blocks.
+// raw: index K plane read; out: index V plane write; gain: [headDim] f32 read; state: u32 state block read; pRows, pHeadDim (multiple of 32, <= 256), pGroupSize, pRotaryDim: shape; pTheta: rope base; pEps: norm epsilon; pNormType: gain mode; pAxisStride: 0 = the first slot is the position, else the entries between the T, H and W positions of blockPos; pPairsH, pPairsW: as mg_rope_axis; seqPos: [rows] i32 positions or null; blockPos: [3, pAxisStride] i32 read, the position of the first token of every row's group (not read when pAxisStride is 0).
 // Launch: 1D, one block of 32 threads per row.
 template <typename T, int UNIT>
 __device__ __forceinline__ void mg_qsa_group_key(
     const T* raw, T* out, const float* gain, const unsigned int* state,
     const unsigned int* pRows, const unsigned int* pHeadDim, const unsigned int* pGroupSize, const unsigned int* pRotaryDim,
-    const float* pTheta, const float* pEps, const unsigned int* pNormType, const int* seqPos
+    const float* pTheta, const float* pEps, const unsigned int* pNormType, const unsigned int* pAxisStride, const unsigned int* pPairsH, const unsigned int* pPairsW,
+    const int* seqPos, const int* blockPos
 ) {
     __shared__ float x[256];
     unsigned int row = blockIdx.x, lane = threadIdx.x & 31u;
-    unsigned int rows = *pRows, headDim = *pHeadDim, groupSize = *pGroupSize, rotaryDim = *pRotaryDim, normType = *pNormType;
+    unsigned int rows = *pRows, headDim = *pHeadDim, groupSize = *pGroupSize, rotaryDim = *pRotaryDim, normType = *pNormType, stride = *pAxisStride;
     float theta = *pTheta, eps = *pEps;
     if (row >= rows) return;
     int p = seqPos ? seqPos[row] : (int)state[0];
@@ -99,7 +101,8 @@ __device__ __forceinline__ void mg_qsa_group_key(
         float v = x[d];
         if (d < (int)rotaryDim) {
             int i = d < halfRot ? d : d - halfRot;
-            float freq = (float)first / powf(theta, (float)(2 * i) / (float)rotaryDim);
+            int pos = stride == 0u ? first : blockPos[mg_rope_axis((unsigned int)i, *pPairsH, *pPairsW) * stride + row];
+            float freq = (float)pos / powf(theta, (float)(2 * i) / (float)rotaryDim);
             float c = cosf(freq), s = sinf(freq);
             v = d < halfRot ? x[d] * c - x[d + halfRot] * s : x[d] * c + x[i] * s;
         }
@@ -108,14 +111,15 @@ __device__ __forceinline__ void mg_qsa_group_key(
 }
 
 // QSA group keys over the fp32 KV pool; scalars are device pointers (compiled-plan binding), so this is also the ICB entry.
-// raw, out, gain, state, pRows, pHeadDim, pGroupSize, pRotaryDim, pTheta, pEps, pNormType, seqPos: as mg_qsa_group_key.
+// raw, out, gain, state, pRows, pHeadDim, pGroupSize, pRotaryDim, pTheta, pEps, pNormType, pAxisStride, pPairsH, pPairsW, seqPos, blockPos: as mg_qsa_group_key.
 // Launch: 1D, one block of 32 threads per row.
 extern "C" __global__ void qsa_group_key_kernel(
     const float* raw, float* out, const float* gain, const unsigned int* state,
     const unsigned int* pRows, const unsigned int* pHeadDim, const unsigned int* pGroupSize, const unsigned int* pRotaryDim,
-    const float* pTheta, const float* pEps, const unsigned int* pNormType, const int* seqPos
+    const float* pTheta, const float* pEps, const unsigned int* pNormType, const unsigned int* pAxisStride, const unsigned int* pPairsH, const unsigned int* pPairsW,
+    const int* seqPos, const int* blockPos
 ) {
-    mg_qsa_group_key<float, 1>(raw, out, gain, state, pRows, pHeadDim, pGroupSize, pRotaryDim, pTheta, pEps, pNormType, seqPos);
+    mg_qsa_group_key<float, 1>(raw, out, gain, state, pRows, pHeadDim, pGroupSize, pRotaryDim, pTheta, pEps, pNormType, pAxisStride, pPairsH, pPairsW, seqPos, blockPos);
 }
 
 // q8_0 twin of qsa_group_key_kernel: keys read from and written to quantized blocks.
@@ -124,9 +128,10 @@ extern "C" __global__ void qsa_group_key_kernel(
 extern "C" __global__ void qsa_group_key_q8_0_kernel(
     const mg_attn_blk_q8_0* raw, mg_attn_blk_q8_0* out, const float* gain, const unsigned int* state,
     const unsigned int* pRows, const unsigned int* pHeadDim, const unsigned int* pGroupSize, const unsigned int* pRotaryDim,
-    const float* pTheta, const float* pEps, const unsigned int* pNormType, const int* seqPos
+    const float* pTheta, const float* pEps, const unsigned int* pNormType, const unsigned int* pAxisStride, const unsigned int* pPairsH, const unsigned int* pPairsW,
+    const int* seqPos, const int* blockPos
 ) {
-    mg_qsa_group_key<mg_attn_blk_q8_0, 32>(raw, out, gain, state, pRows, pHeadDim, pGroupSize, pRotaryDim, pTheta, pEps, pNormType, seqPos);
+    mg_qsa_group_key<mg_attn_blk_q8_0, 32>(raw, out, gain, state, pRows, pHeadDim, pGroupSize, pRotaryDim, pTheta, pEps, pNormType, pAxisStride, pPairsH, pPairsW, seqPos, blockPos);
 }
 
 // q4_1 twin of qsa_group_key_kernel: keys read from and written to quantized blocks.
@@ -135,9 +140,10 @@ extern "C" __global__ void qsa_group_key_q8_0_kernel(
 extern "C" __global__ void qsa_group_key_q4_1_kernel(
     const mg_attn_blk_q4_1* raw, mg_attn_blk_q4_1* out, const float* gain, const unsigned int* state,
     const unsigned int* pRows, const unsigned int* pHeadDim, const unsigned int* pGroupSize, const unsigned int* pRotaryDim,
-    const float* pTheta, const float* pEps, const unsigned int* pNormType, const int* seqPos
+    const float* pTheta, const float* pEps, const unsigned int* pNormType, const unsigned int* pAxisStride, const unsigned int* pPairsH, const unsigned int* pPairsW,
+    const int* seqPos, const int* blockPos
 ) {
-    mg_qsa_group_key<mg_attn_blk_q4_1, 32>(raw, out, gain, state, pRows, pHeadDim, pGroupSize, pRotaryDim, pTheta, pEps, pNormType, seqPos);
+    mg_qsa_group_key<mg_attn_blk_q4_1, 32>(raw, out, gain, state, pRows, pHeadDim, pGroupSize, pRotaryDim, pTheta, pEps, pNormType, pAxisStride, pPairsH, pPairsW, seqPos, blockPos);
 }
 
 // Scores the complete groups of every row (Qwen4 QSA indexer): scores[r][g] = scale * sum_h relu(<q[r][h], key_g>), key_g the V-plane row at the slot of g's last position. Entries past a row's complete groups are left as they are.

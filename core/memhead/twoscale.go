@@ -33,7 +33,7 @@ type Config struct {
 	Params     Params
 	MaxPlaces  int // refuse writes beyond this many places (0 = unlimited; the device holds (Dim+2)*4 bytes per place)
 	RowsMax    int // rows per kernel launch (default 16)
-	KeyTile    int // keys per scoring tile (default 65536: a multiple of 4096; one odd-sized 250000-key tile hit a slow matmul shape)
+	KeyTile    int // keys per scoring tile, rounded up to a multiple of 256 (default 65536: a multiple of 4096; one odd-sized 250000-key tile hit a slow matmul shape)
 }
 
 // ErrFull is returned by Write when the head holds Config.MaxPlaces places already.
@@ -132,6 +132,7 @@ func New(drv backend.GPUDriver, eng backend.MathEngine, cfg Config) (*TwoScale, 
 	if cfg.KeyTile == 0 {
 		cfg.KeyTile = 65536
 	}
+	cfg.KeyTile = (cfg.KeyTile + 255) / 256 * 256 // a tile is scored in blocks of 256
 	h := &TwoScale{cfg: cfg, drv: drv, eng: eng, ops: ops, d: cfg.Dim, rowsMax: cfg.RowsMax}
 	var err error
 	one := make([]float32, h.d)

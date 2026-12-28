@@ -4,27 +4,13 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 #include <math.h>
+#include "common.hip"
 
 typedef _Float16 mg_packed_half;
 #define MG_PACKED_H2F(x) ((float)(x))
 #define MG_PACKED_F2H(x) ((mg_packed_half)(x))
 #define MG_PACKED_SUB 32  /* sub-group width of every wave kernel (independent of the hardware wave size) */
-#define MG_PACKED_SHFL_XOR(v, o) __shfl_xor((v), (o), MG_PACKED_SUB)
 
-// Sum of v across a fixed 32-lane sub-group; every lane receives the total (independent of the hardware wave size).
-// v: per-lane partial value.
-// Sub-group helper, no launch geometry.
-__device__ __forceinline__ float mg_packed_wave_sum(float v) {
-    for (int o = MG_PACKED_SUB / 2; o > 0; o >>= 1) v += MG_PACKED_SHFL_XOR(v, o);
-    return v;
-}
-// Maximum of v across a fixed 32-lane sub-group; every lane receives the result.
-// v: per-lane value.
-// Sub-group helper, no launch geometry.
-__device__ __forceinline__ float mg_packed_wave_max(float v) {
-    for (int o = MG_PACKED_SUB / 2; o > 0; o >>= 1) v = fmaxf(v, MG_PACKED_SHFL_XOR(v, o));
-    return v;
-}
 // DeBERTa log-bucketed relative position, the same bucket function as the shared disentangled_attention_kernel.
 // relPos: key - query distance; bucketSize: number of buckets; maxPosition: largest distance mapped.
 // Per-thread helper, no launch geometry.
@@ -122,10 +108,10 @@ extern "C" __global__ void packed_deb_attn_wave_kernel(
             mloc = fmaxf(mloc, s);
         }
     }
-    const float m = mg_packed_wave_max(mloc);
+    const float m = mg_max32(mloc);
     float lloc = 0.f;
     for (int j = lane; j < len; j += 32) { float e = expf(sp[j] - m); sp[j] = e; lloc += e; }
-    const float l = mg_packed_wave_sum(lloc);
+    const float l = mg_sum32(lloc);
     __syncthreads();
     if (!valid) return;
     // Round the lane-chunk count up and mask the tail, so a head dim that is not a multiple of 32 (or under 32) is
@@ -344,10 +330,10 @@ extern "C" __global__ void packed_deb_attn_tiled_kernel(
             float* row = sp + qi * maxLen;
             float m = -1e30f;
             for (int j = lane; j < len; j += 32) m = fmaxf(m, row[j]);
-            m = mg_packed_wave_max(m);
+            m = mg_max32(m);
             float l = 0.f;
             for (int j = lane; j < len; j += 32) { float e = expf(row[j] - m); row[j] = e; l += e; }
-            l = mg_packed_wave_sum(l);
+            l = mg_sum32(l);
             if (lane == 0) sl[qi] = l;
         }
     }
@@ -553,10 +539,10 @@ extern "C" __global__ void packed_relbias_attn_wave_kernel(
             mloc = fmaxf(mloc, s);
         }
     }
-    const float m = mg_packed_wave_max(mloc);
+    const float m = mg_max32(mloc);
     float lloc = 0.f;
     for (int j = lane; j < len; j += 32) { float e = expf(sp[j] - m); sp[j] = e; lloc += e; }
-    const float l = mg_packed_wave_sum(lloc);
+    const float l = mg_sum32(lloc);
     __syncthreads();
     if (!valid) return;
     float acc[4] = {0.f, 0.f, 0.f, 0.f};

@@ -31,6 +31,10 @@ func compileQSAGroupKey(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 		return nil, 0, fmt.Errorf("CompileProgram: OP_QSA_GROUP_KEY at index %d needs bufs.State", i)
 	}
 	rows, groupSize, headDim := uint32(op.DimM), uint32(op.DimN), uint32(op.DimK)
+	pairsH, pairsW, axisRows := op.Pad[2], op.Pad[3], op.Pad[4]
+	if axisRows > 0 && bufs.MRoPEBlockPositions == nil {
+		return nil, 0, fmt.Errorf("CompileProgram: OP_QSA_GROUP_KEY at index %d rotates by three-axis positions and needs bufs.MRoPEBlockPositions", i)
+	}
 	return []plannedCmd{{
 		kernel: backend.QSAGroupKeyKernel(bufs.KVQuantFmt),
 		grid:   [3]uint32{rows, 1, 1}, tg: [3]uint32{32, 1, 1},
@@ -40,8 +44,9 @@ func compileQSAGroupKey(ops []program.VMMicroOp, i int, bufs PlannedBuffers, poo
 		constOffsets: []int64{
 			pool.add(rows), pool.add(headDim), pool.add(groupSize), pool.add(op.Pad[1]),
 			pool.add(op.ScalarParam2), pool.add(op.ScalarParam1), pool.add(op.Flags & 0xFF),
+			pool.add(axisRows), pool.add(pairsH), pool.add(pairsW),
 		},
-		trailingBufArgs: []backend.DevicePtr{bufs.SeqPos},
+		trailingBufArgs: []backend.DevicePtr{bufs.SeqPos, bufs.MRoPEBlockPositions},
 		barrierAfter:    true,
 	}}, 1, nil
 }

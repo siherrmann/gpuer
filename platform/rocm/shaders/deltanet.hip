@@ -183,14 +183,6 @@ extern "C" __global__ void causal_conv1d_update_history_icb_kernel(
     mg_causal_conv1d_update_history_op(mixedIn, history, *pConvDim, *pKernelSize, *pRowsPerSeq, *pBatchB, seqPos, gid);
 }
 
-// mg_dn_sum32 sums s over a 32-lane group with a butterfly, every lane gets the total.
-__device__ __forceinline__ float mg_dn_sum32(float s) {
-    for (int off = 16; off > 0; off >>= 1) {
-        s += __shfl_xor(s, off, 32);
-    }
-    return s;
-}
-
 // Per-head L2 normalisation without a learnable weight: x *= 1/sqrt(sum(x^2) + eps) (not RMSNorm's mean); one 32-lane group per (token, head) row.
 // qk: [seqLen, numHeads, headDim] f32 read/write (Q and K are separate calls); seqLen, numHeads, headDim: shape; eps: epsilon.
 // Launch: any 1D grid of blocks (rows strided over the grid), a 32-lane group per row.
@@ -223,10 +215,10 @@ __device__ __forceinline__ void mg_l2norm_qk_op(
             float s1 = b0 * b0; s1 += b1 * b1; s1 += b2 * b2; s1 += b3 * b3;
             float s2 = c0 * c0; s2 += c1 * c1; s2 += c2 * c2; s2 += c3 * c3;
             float s3 = d0 * d0; s3 += d1 * d1; s3 += d2 * d2; s3 += d3 * d3;
-            float n0 = 1.0f / sqrtf(mg_dn_sum32(s0) + eps);
-            float n1 = 1.0f / sqrtf(mg_dn_sum32(s1) + eps);
-            float n2 = 1.0f / sqrtf(mg_dn_sum32(s2) + eps);
-            float n3 = 1.0f / sqrtf(mg_dn_sum32(s3) + eps);
+            float n0 = 1.0f / sqrtf(mg_sum32(s0) + eps);
+            float n1 = 1.0f / sqrtf(mg_sum32(s1) + eps);
+            float n2 = 1.0f / sqrtf(mg_sum32(s2) + eps);
+            float n3 = 1.0f / sqrtf(mg_sum32(s3) + eps);
             v0[0] = a0 * n0; v0[32] = a1 * n0; v0[64] = a2 * n0; v0[96] = a3 * n0;
             v1[0] = b0 * n1; v1[32] = b1 * n1; v1[64] = b2 * n1; v1[96] = b3 * n1;
             v2[0] = c0 * n2; v2[32] = c1 * n2; v2[64] = c2 * n2; v2[96] = c3 * n2;
@@ -236,7 +228,7 @@ __device__ __forceinline__ void mg_l2norm_qk_op(
             float* v0 = qk + (size_t)row * 128u + laneId;
             float a0 = v0[0], a1 = v0[32], a2 = v0[64], a3 = v0[96];
             float s0 = a0 * a0; s0 += a1 * a1; s0 += a2 * a2; s0 += a3 * a3;
-            float n0 = 1.0f / sqrtf(mg_dn_sum32(s0) + eps);
+            float n0 = 1.0f / sqrtf(mg_sum32(s0) + eps);
             v0[0] = a0 * n0; v0[32] = a1 * n0; v0[64] = a2 * n0; v0[96] = a3 * n0;
         }
         return;
@@ -248,7 +240,7 @@ __device__ __forceinline__ void mg_l2norm_qk_op(
             float x = v[i];
             sumSq += x * x;
         }
-        float invNorm = 1.0f / sqrtf(mg_dn_sum32(sumSq) + eps);
+        float invNorm = 1.0f / sqrtf(mg_sum32(sumSq) + eps);
         for (unsigned i = laneId; i < headDim; i += 32) {
             v[i] = v[i] * invNorm;
         }
@@ -400,8 +392,8 @@ __device__ __forceinline__ void mg_gated_delta_rule_chunk(
                 kk += mg_dn_dot4(kj, *(const float4*)(kS + t * LD + i));
                 kq += mg_dn_dot4(kj, *(const float4*)(qS + t * LD + i));
             }
-            kk = mg_dn_sum32(kk);
-            kq = mg_dn_sum32(kq);
+            kk = mg_sum32(kk);
+            kq = mg_sum32(kq);
             if (lane == 0u) {
                 float l = 0.0f;
                 for (unsigned u = j + 1; u <= t; u++) l += lgS[u];
@@ -442,7 +434,7 @@ __device__ __forceinline__ void mg_gated_delta_rule_chunk(
             }
             delta[t] = betaS[t] * (vC[t] - kv);
             o[t] = ot + aKQ[t * C + t] * delta[t];
-            float part = mg_dn_sum32(o[t] * o[t]);
+            float part = mg_sum32(o[t] * o[t]);
             if (lane == 0u) redS[t * NSG + sg] = part;
         }
         __syncthreads();
@@ -797,8 +789,6 @@ extern "C" __global__ void deinterleave_qkv_icb_kernel(
     mg_deinterleave_qkv_op(in, out, *pRows, *pKeyDim, *pValueDim, gid);
 }
 
-#endif // DELTANET_HIP
-
 // Inkling short-conv history update (eager launch): causal_conv1d_update_history_kernel with the row positions always bound, so padding rows (negative positions) never enter a history.
 // mixedIn: [B*rowsPerSeq, convDim] f32 read; history: [B, convDim, kernelSize-1] f32 read/write; seqPos: [B*rowsPerSeq] i32 read; convDim, kernelSize, rowsPerSeq, batchB: shape.
 // Launch: 1D, at least batchB*convDim threads, 256 threads per block.
@@ -830,3 +820,5 @@ extern "C" __global__ void inkling_conv_history_icb_kernel(
     unsigned gid = blockIdx.x * blockDim.x + threadIdx.x;
     mg_causal_conv1d_update_history_op(mixedIn, history, *pConvDim, *pKernelSize, *pRowsPerSeq, *pBatchB, seqPos, gid);
 }
+
+#endif // DELTANET_HIP

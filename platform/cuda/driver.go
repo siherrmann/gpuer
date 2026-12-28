@@ -81,6 +81,9 @@ type Driver struct {
 	hostAllocs map[unsafe.Pointer]uintptr // AllocPinned ranges -> size
 	execStream backend.Stream             // stream used by ExecutePlanned when the caller passes none
 	capStream  uintptr                    // the stream CaptureStream is recording, 0 outside it (see CapturedDispatches)
+
+	othersOnce sync.Once
+	others     int64 // VRAM held by other programs when FreeMemory was first asked
 }
 
 func NewDriver() *Driver {

@@ -139,6 +139,7 @@ func (e *MathEngine) initLoader() error {
 		backend.KERNEL_POOL2D,
 		backend.KERNEL_TRANSPOSE_PERMUTE,
 		backend.KERNEL_VISION_ROPE2D,
+		backend.KERNEL_ROPE_AXIAL,
 		backend.KERNEL_MROPE_ROTATE,
 		backend.KERNEL_IDEFICS3_MERGE,
 		backend.KERNEL_STFT,

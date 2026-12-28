@@ -45,6 +45,8 @@ type PinnedAllocator interface {
 	AllocPinned(size int64) (host []byte, dev DevicePtr, err error)
 	// FreePinned releases a range returned by AllocPinned. Idempotent for a range already freed.
 	FreePinned(host []byte) error
+	// PinnedBytes is how much AllocPinned memory the process holds, that of other drivers included: the runtime limits the process, not the driver.
+	PinnedBytes() int64
 }
 
 // HostMapper is an optional driver capability: it makes a page-aligned range of host memory that the caller owns (a

@@ -346,7 +346,7 @@ func TestMatmulKernel(t *testing.T) {
 			"euler_step_kernel",
 			"idefics3_merge_kernel", "gemm_f32_kernel",
 			"gemm_f32_kernel", "rope2d3d_kernel", "softcap_kernel",
-			"sqrt_kernel", "stft_kernel", "transpose_ple_kernel", "vision_rope2d_kernel", "windowed_attention_kernel",
+			"sqrt_kernel", "stft_kernel", "transpose_ple_kernel", "vision_rope2d_kernel", "rope_axial_kernel", "windowed_attention_kernel",
 		} {
 			_, ok := cpu.LookupKernel(n)
 			require.Truef(t, ok, "%s not registered", n)

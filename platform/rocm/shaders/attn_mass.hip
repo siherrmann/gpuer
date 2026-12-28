@@ -19,11 +19,6 @@
 #define MG_ATTN_MASS_FLAG_RENORM 1u
 #define MG_ATTN_MASS_FLAG_DETAIL 2u
 
-// XOR-shuffles v within a 32-lane group (width-32, so wave64 behaves like wave32).
-// v: per-lane value; m: lane mask.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ float mg_am_shfl_xor(float v, int m) { return __shfl_xor(v, m, 32); }
-
 // Dot product of the query (held as float4 in shared memory) with the key row `row` (= kvHead * headStride + slot) of an fp32 K cache.
 // sq: query, hd/4 float4; kc: fp32 cache; row: key row index; hd: head dim (multiple of 4).
 // Per-thread helper, no launch geometry.
@@ -110,7 +105,7 @@ __device__ __forceinline__ void mg_attn_block_mass(
         if (softcap > 0.0f) a = softcap * tanhf(a / softcap);
         m = fmaxf(m, a);
     }
-    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, mg_am_shfl_xor(m, o));
+    m = mg_max32(m);
 
     for (unsigned int i = 0; i < nSeg; i++) {
         const int s0 = max((int)meta[MG_ATTN_MASS_SEGSTART + i], sStart);
@@ -122,7 +117,7 @@ __device__ __forceinline__ void mg_attn_block_mass(
             if (softcap > 0.0f) a = softcap * tanhf(a / softcap);
             e += expf(a - m);
         }
-        for (int o = 16; o > 0; o >>= 1) e += mg_am_shfl_xor(e, o);
+        e = mg_sum32(e);
         if (lane == 0u) shE[i] = e;
     }
     __syncthreads();
@@ -133,7 +128,8 @@ __device__ __forceinline__ void mg_attn_block_mass(
         l += shE[i];
         if (meta[MG_ATTN_MASS_SEGBUCKET + i] < nBlocks) lb += shE[i];
     }
-    for (int o = 16; o > 0; o >>= 1) { l += mg_am_shfl_xor(l, o); lb += mg_am_shfl_xor(lb, o); }
+    l = mg_sum32(l);
+    lb = mg_sum32(lb);
     if (hasSink) l += expf(sinkV - m); // the sink takes its share of the denominator, no bucket
     const bool renorm = (flags & MG_ATTN_MASS_FLAG_RENORM) != 0u;
     for (unsigned int i = lane; i < nSeg; i += 32u) {

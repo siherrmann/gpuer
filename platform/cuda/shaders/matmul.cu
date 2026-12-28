@@ -1270,21 +1270,6 @@ __device__ __forceinline__ float4 mg_kv_ld4(const mg_attn_blk_q8_0* base, size_t
 // Per-thread helper, no launch geometry.
 __device__ __forceinline__ float4 mg_kv_ld4(const mg_attn_blk_q4_1* base, size_t idx) { return mg_attn_dequant4(base + (idx >> 5), (int)(idx & 31)); }
 
-// Offsets a KV plane pointer by a float count, in units of the element type (overloaded per element type).
-// p: KV plane base; floats: offset in floats (a multiple of 32 for block types).
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ const float* mg_kv_at(const float* p, size_t floats) { return p + floats; }
-
-// q8_0 overload of mg_kv_at: advances by floats / 32 blocks.
-// p: q8_0 KV plane base; floats: offset in floats, a multiple of 32.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ const mg_attn_blk_q8_0* mg_kv_at(const mg_attn_blk_q8_0* p, size_t floats) { return p + (floats >> 5); }
-
-// q4_1 overload of mg_kv_at: advances by floats / 32 blocks.
-// p: q4_1 KV plane base; floats: offset in floats, a multiple of 32.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ const mg_attn_blk_q4_1* mg_kv_at(const mg_attn_blk_q4_1* p, size_t floats) { return p + (floats >> 5); }
-
 #ifdef MG_WMMA_ENABLED
 typedef wm::fragment<wm::matrix_b, 16, 16, 16, __half, wm::row_major> mg_fragBr;   // B(k, n) = tile[k * ld + n]
 

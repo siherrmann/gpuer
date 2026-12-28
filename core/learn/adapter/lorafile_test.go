@@ -3,6 +3,7 @@ package adapter
 import (
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -206,6 +207,13 @@ func TestRead(t *testing.T) {
 	t.Run("refuses a header length past the end of the file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "bad")
 		require.NoError(t, os.WriteFile(path, binary.LittleEndian.AppendUint64(nil, 1<<40), 0o644))
+		_, err := Read(path)
+		assert.ErrorContains(t, err, "corrupt header")
+	})
+
+	t.Run("refuses a header length near the largest integer", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "bad")
+		require.NoError(t, os.WriteFile(path, binary.LittleEndian.AppendUint64(nil, math.MaxInt64), 0o644))
 		_, err := Read(path)
 		assert.ErrorContains(t, err, "corrupt header")
 	})

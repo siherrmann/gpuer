@@ -202,6 +202,8 @@ func init() {
 		return eagerEng.RoPE2D3D(eagerCtx, q, k, batch, seq, heads, hd, dims, theta)
 	})
 
+	regKernel(backend.KERNEL_ROPE_AXIAL, ropeAxial)
+
 	regKernel(backend.KERNEL_VISION_ROPE2D, func(a *kargs) error {
 		seq, heads, hd := nonNeg(a.n(4)), nonNeg(a.n(5)), nonNeg(a.n(6))
 		theta := float64(a.fl(7))
@@ -249,6 +251,41 @@ func init() {
 		return nil
 	})
 
+}
+
+// ropeAxial is rope_axial_kernel(x, hPos, wPos, rows, heads, headDim, theta): neighbouring dims are a pair, the first half
+// of a head's pairs turns with the row on the even frequencies, the second with the column on the odd ones.
+func ropeAxial(a *kargs) error {
+	rows, heads, hd, theta := nonNeg(a.n(3)), nonNeg(a.n(4)), nonNeg(a.n(5)), float64(a.fl(6))
+	if a.err != nil {
+		return a.err
+	}
+	if hd%4 != 0 {
+		return fmt.Errorf("%s: heads of %d dims, need a multiple of 4", backend.KERNEL_ROPE_AXIAL, hd)
+	}
+	x, hPos, wPos := f32N(a, 0, rows*heads*hd), i32N(a, 1, rows), i32N(a, 2, rows)
+	if a.err != nil {
+		return a.err
+	}
+	pairs := hd / 2
+	parallelFor(rows, max(1, 4096/max(pairs*heads, 1)), func(lo, hi int) {
+		cs, sn := make([]float32, pairs), make([]float32, pairs)
+		for row := lo; row < hi; row++ {
+			for t := range pairs {
+				pos, f := hPos[row], 2*t
+				if t >= pairs/2 {
+					pos, f = wPos[row], 2*t-pairs+1
+				}
+				ang := float64(pos) / math.Pow(theta, float64(2*f)/float64(hd))
+				cs[t], sn[t] = float32(math.Cos(ang)), float32(math.Sin(ang))
+			}
+			for i := row * heads * pairs; i < (row+1)*heads*pairs; i++ {
+				t, a, b := i%pairs, x[2*i], x[2*i+1]
+				x[2*i], x[2*i+1] = a*cs[t]-b*sn[t], a*sn[t]+b*cs[t]
+			}
+		}
+	})
+	return nil
 }
 
 // rotateHalf applies rotary embedding in place to v's two halves (NeoX

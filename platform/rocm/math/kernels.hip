@@ -16,6 +16,7 @@
 #include "shaders/matmul.hip"
 #include "shaders/deltanet.hip"
 #include "shaders/hyperconn.hip"
+#include "shaders/streams.hip"
 #include "shaders/kquant.hip"
 #include "shaders/moe.hip"
 #include "shaders/ple_gemv.hip"

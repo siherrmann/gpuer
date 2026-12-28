@@ -148,6 +148,8 @@ func (e *MathEngine) EmbeddingLookup(ctx backend.DriverContext, table, out backe
 		qType = 30
 	case backend.QUANT_PQ_2_0:
 		qType = 142
+	case backend.QUANT_Q_4_1:
+		qType = 33
 	case backend.QUANT_FP_16:
 		qType = 4
 	}
@@ -195,6 +197,8 @@ func (e *MathEngine) BatchEmbeddingLookup(ctx backend.DriverContext, table, out,
 		qType = 30
 	case backend.QUANT_PQ_2_0:
 		qType = 142
+	case backend.QUANT_Q_4_1:
+		qType = 33
 	case backend.QUANT_FP_16:
 		qType = 4
 	}

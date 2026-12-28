@@ -233,7 +233,7 @@ func (h *Hot) Lookup(ctx []uint32, minLen, maxOcc, contLen, scan int) Result {
 			}
 		}
 		if en > st {
-			res.Conts = append(res.Conts, h.text[st:en:en])
+			res.Conts = append(res.Conts, append([]uint32(nil), h.text[st:en]...)) // the text moves when the tier evicts
 		}
 	}
 	if len(res.Conts) > 0 {

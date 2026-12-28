@@ -1,8 +1,10 @@
 package shaders
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
+	"math/rand"
 	"sort"
 	"strings"
 	"testing"
@@ -23,9 +25,9 @@ func TestMoE(t *testing.T) {
 			{"batch", 17, 32, 4, 256, 128, true, true, 1},
 			{"tile", 64, 16, 3, 256, 128, true, true, 1},
 			{"wmma_tile", 64, 16, 3, 256, 128, true, true, 1},
-			{"wmma_tile_v2", 64, 16, 3, 256, 256, true, true, 1},
-			{"wmma_tile_v2_big", 300, 32, 4, 512, 256, true, true, 1},
-			{"wmma_tile_v2_manypairs", 300, 4, 2, 256, 256, true, true, 1},
+			{"wmma_tile_whole_slabs", 64, 16, 3, 256, 256, true, true, 1},
+			{"wmma_tile_over_128_tokens", 300, 32, 4, 512, 256, true, true, 1},
+			{"wmma_tile_over_128_pairs", 300, 4, 2, 256, 256, true, true, 1},
 			{"wmma_tile_ragged_experts", 96, 256, 6, 512, 256, true, true, 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -896,4 +898,409 @@ func (e *moeEager) dot(ex, mat, k, r int, v []float32) float64 {
 		acc += q4_1Weight(row, c) * float64(v[c])
 	}
 	return acc
+}
+
+// moeMatrix is a random rows x cols expert matrix of format qt: random codes behind scales of a sane range, so that every
+// code of the format occurs and the products stay small.
+func moeMatrix(t testing.TB, qt backend.QuantType, rows, cols int, seed int64) []byte {
+	t.Helper()
+	elems, size, ok := backend.MoEBlock(qt)
+	require.True(t, ok)
+	require.Zero(t, cols%elems, "a row is a whole number of blocks")
+	r := rand.New(rand.NewSource(seed))
+	out := make([]byte, rows*(cols/elems)*size)
+	r.Read(out)
+	half := func(b []byte, v float32) { binary.LittleEndian.PutUint16(b, halfBits(v*(0.5+r.Float32()))) }
+	for o := 0; o < len(out); o += size {
+		b := out[o : o+size]
+		switch qt {
+		case backend.QUANT_Q_4_0:
+			half(b, 0.004)
+		case backend.QUANT_Q_4_1:
+			half(b, 0.004)
+			half(b[2:], -0.03)
+		case backend.QUANT_Q_8_0:
+			half(b, 0.0003)
+		case backend.QUANT_Q_4_K, backend.QUANT_Q_5_K:
+			half(b, 0.0001)
+			half(b[2:], 0.0007)
+		case backend.QUANT_Q_6_K:
+			half(b[208:], 0.00001)
+		case backend.QUANT_PQ_2_0:
+			half(b, 0.03)
+		case backend.QUANT_P_5_1:
+			half(b[38:], 0.02)
+		case backend.QUANT_FP_8_B:
+			binary.LittleEndian.PutUint32(b, math.Float32bits(0.0005*(0.5+r.Float32())))
+		case backend.QUANT_MX_FP_4:
+			b[0] = byte(119 + r.Intn(3))
+		case backend.QUANT_FP_16, backend.QUANT_BF_16:
+			for i := 0; i < size; i += 2 {
+				v := r.Float32()*0.1 - 0.05
+				bits := halfBits(v)
+				if qt == backend.QUANT_BF_16 {
+					bits = uint16(math.Float32bits(v) >> 16)
+				}
+				binary.LittleEndian.PutUint16(b[i:], bits)
+			}
+		}
+	}
+	return out
+}
+
+// moeWeight is weight i of a matrix row of format qt, decoded value by value from the format's definition.
+func moeWeight(qt backend.QuantType, row []byte, i int) float64 {
+	elems, size, _ := backend.MoEBlock(qt)
+	blk, j := row[i/elems*size:][:size], i%elems
+	half := func(b []byte) float64 { return float64(half2float(binary.LittleEndian.Uint16(b))) }
+	nibble := func(b []byte, j int) int { return int(b[j%16]>>(j/16*4)) & 15 } // values 0..15 low, 16..31 high
+	switch qt {
+	case backend.QUANT_Q_4_0:
+		return float64(nibble(blk[2:], j)-8) * half(blk)
+	case backend.QUANT_Q_4_1:
+		return q4_1Weight(row, i)
+	case backend.QUANT_Q_8_0:
+		return float64(int8(blk[2+j])) * half(blk)
+	case backend.QUANT_Q_4_K:
+		return float64(refQ4KWeight(blk, j))
+	case backend.QUANT_Q_5_K:
+		// the scales of Q4_K; the fifth bit of value l of group g is bit g of high byte l
+		g, l, sc := j/32, j%32, blk[4:16]
+		scale, base := int(sc[g%4]&63), int(sc[g%4+4]&63)
+		if g >= 4 {
+			scale, base = int(sc[g+4]&15)|int(sc[g-4]>>6)<<4, int(sc[g+4]>>4)|int(sc[g]>>6)<<4
+		}
+		q := int(blk[48+g/2*32+l]>>(4*(g%2))&15) | int(blk[16+l]>>g&1)<<4
+		return half(blk)*float64(scale*q) - half(blk[2:])*float64(base)
+	case backend.QUANT_Q_6_K:
+		return float64(refQ6KWeight(blk, j))
+	case backend.QUANT_PQ_2_0:
+		return float64(int(blk[2+j/4]>>(j%4*2)&3)-1) * half(blk)
+	case backend.QUANT_P_5_1:
+		return tierP5_1Weight(row, i)
+	case backend.QUANT_FP_8_B:
+		v := blk[4+j]
+		e, w := int(v>>3&15), float64(v&7)/512 // subnormals are multiples of 2^-9
+		if e > 0 {
+			w = math.Ldexp(1+float64(v&7)/8, e-7)
+		}
+		if v > 127 {
+			w = -w
+		}
+		return w * float64(math.Float32frombits(binary.LittleEndian.Uint32(blk)))
+	case backend.QUANT_MX_FP_4:
+		q := nibble(blk[1:], j)
+		w := float64(q&1) / 2 // subnormals are multiples of 1/2
+		if e := q >> 1 & 3; e > 0 {
+			w = math.Ldexp(1+float64(q&1)/2, e-1)
+		}
+		if q > 7 {
+			w = -w
+		}
+		return math.Ldexp(w, int(blk[0])-127)
+	case backend.QUANT_BF_16:
+		return float64(math.Float32frombits(uint32(binary.LittleEndian.Uint16(blk[2*j:])) << 16))
+	default:
+		return half(blk[2*j:])
+	}
+}
+
+// moeDot is the product of row r (cols weights) of matrix m with x and the sum of the magnitudes it adds up, which bounds
+// the rounding error of any way to compute it.
+func moeDot(w []float64, x []float32) (sum, mag float64) {
+	for c, v := range x {
+		p := w[c] * float64(v)
+		sum += p
+		mag += math.Abs(p)
+	}
+	return sum, mag
+}
+
+// moeWeights decodes a rows x cols matrix.
+func moeWeights(qt backend.QuantType, m []byte, rows, cols int) [][]float64 {
+	out, rowBytes := make([][]float64, rows), len(m)/rows
+	for r := range out {
+		out[r] = make([]float64, cols)
+		for c := range out[r] {
+			out[r][c] = moeWeight(qt, m[r*rowBytes:(r+1)*rowBytes], c)
+		}
+	}
+	return out
+}
+
+// moeFormatCase is one routed layer: experts whose gate and up matrices are of format in and whose down matrix is of format
+// down, over B tokens. rowsPerSeq 16 asks for the matrix-unit prefill form where the driver has it.
+type moeFormatCase struct {
+	in, down      backend.QuantType
+	projection    backend.MoEProjection // MOE_GATE_UP, MOE_GATE_UP_SITU or MOE_UP
+	B, E, K, H, I int
+	rowsPerSeq    int
+}
+
+const (
+	moeTestBeta    = 4
+	moeTestLinBeta = 25
+	moeTestBound   = 3
+)
+
+// activation is the value the projection of c computes from its products and a bound on its error when the products are off
+// by up to dg and du.
+func (c moeFormatCase) activation(g, u, dg, du float64) (value, err float64) {
+	sigmoid := 1 / (1 + math.Exp(-g))
+	switch c.projection {
+	case backend.MOE_GATE_UP:
+		return u * g * sigmoid, 1.1*math.Abs(u)*dg + (math.Abs(g*sigmoid)+dg)*du
+	case backend.MOE_GATE_UP_SITU:
+		a, l := moeTestBeta*math.Tanh(g/moeTestBeta)*sigmoid, moeTestLinBeta*math.Tanh(u/moeTestLinBeta)
+		return a * l, 1.1*math.Abs(l)*dg + (math.Abs(a)+dg)*du
+	default:
+		p := math.Max(0, moeTestBound*math.Tanh(g/moeTestBound))
+		return p * p, (2*p + dg) * dg
+	}
+}
+
+// run routes B tokens to random experts, runs the layer on the device and compares the output of either product with the
+// reference: the activations, and the down product of the activations the device computed.
+func (c moeFormatCase) run(t *testing.T, bh *harness.Raw) {
+	d := bh.D
+	B, E, K, H, I := c.B, c.E, c.K, c.H, c.I
+	gated := c.projection != backend.MOE_UP
+	inQuant, ok := gprogram.MoEQuant(c.in)
+	require.True(t, ok)
+	downQuant, ok := gprogram.MoEQuant(c.down)
+	require.True(t, ok)
+
+	type expert struct{ gate, up, down [][]float64 }
+	experts, ptrs, bufs := make([]expert, E), make([]uint64, 2*E), make([]backend.DevicePtr, E) // layer 0 is a decoy
+	upload := func(b []byte) backend.DevicePtr {
+		p, err := d.Alloc(int64(len(b)))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = d.Free(p) })
+		require.NoError(t, d.MemcpyH2D(p, b))
+		return p
+	}
+	logits, x := harness.GenerateRandomFloats(int64(B*E+7), B*E, -3, 3), harness.GenerateRandomFloats(int64(B*H+3), B*H, -1, 1)
+	ids, _ := moeRefRoute(logits, B, E, K, true, true, 1)
+	routed := map[int]bool{}
+	for _, e := range ids {
+		routed[e] = true
+	}
+	var matBytes int
+	for e := range experts {
+		up := moeMatrix(t, c.in, I, H, int64(200+e))
+		down := moeMatrix(t, c.down, H, I, int64(300+e))
+		matBytes = len(up) / 2 // puts the down matrix right behind the up matrix
+		var unit []byte
+		if gated {
+			matBytes = len(up)
+			gate := moeMatrix(t, c.in, I, H, int64(100+e))
+			unit = append(unit, gate...)
+			if routed[e] {
+				experts[e].gate = moeWeights(c.in, gate, I, H)
+			}
+		}
+		if routed[e] {
+			experts[e].up, experts[e].down = moeWeights(c.in, up, I, H), moeWeights(c.down, down, H, I)
+		}
+		bufs[e] = upload(append(append(unit, up...), down...))
+		ptrs[e], ptrs[E+e] = 0xdead0000, uint64(gpuAddrOf(bufs[e]))
+	}
+	declareUnits(t, d, bufs...)
+
+	offX := uint64(B * E)
+	offAct := offX + uint64(B*H)
+	offY := offAct + uint64(B*K*I)
+	offScratch := offY + uint64(B*K*H)
+	pool := make([]float32, offScratch+gprogram.MoEScratchLayout(B, K).Floats)
+	copy(pool, logits)
+	copy(pool[offX:], x)
+	dAct := upload(harness.FloatBytes(pool))
+
+	b := gprogram.NewProgramBuilder().MoERoute(0, offScratch, B, E, K, gprogram.MOE_ROUTE_SIGMOID|gprogram.MOE_ROUTE_RENORM, 1, 1)
+	switch c.projection {
+	case backend.MOE_GATE_UP:
+		b.MoEGateUp(offX, offAct, offScratch, B, H, I, K, uint32(matBytes), 1, E, inQuant)
+	case backend.MOE_GATE_UP_SITU:
+		b.MoEGateUpSiTU(offX, offAct, offScratch, B, H, I, K, uint32(matBytes), 1, E, inQuant, moeTestBeta, moeTestLinBeta)
+	default:
+		b.MoEUp(offX, offAct, offScratch, B, H, I, K, 1, E, inQuant, moeTestBound)
+	}
+	prog, err := b.MoEDown(offAct, offY, offScratch, B, I, H, K, uint32(matBytes), 1, E, downQuant).Build()
+	require.NoError(t, err)
+	compiled, err := gcompile.CompileProgram(d, bh.Me.Module(), prog, gcompile.PlannedBuffers{
+		ActPool: dAct, Weights: upload(make([]byte, 256)), MoETable: upload(u64Bytes(ptrs)), MoEUsage: upload(make([]byte, 2*E*4)), RowsPerSeq: c.rowsPerSeq,
+	})
+	require.NoError(t, err)
+	defer compiled.Release()
+	require.NoError(t, d.ExecutePlannedBulk(compiled.ICB, compiled.NumCommands, bh.Ctx.Stream, compiled.Resources))
+	require.NoError(t, d.CommitDeferred(bh.Ctx.Stream))
+	require.NoError(t, d.SynchronizeDevice())
+	require.NoError(t, d.MemcpyD2H(unsafe.Slice((*byte)(unsafe.Pointer(&pool[0])), len(pool)*4), dAct))
+
+	rel := 1e-5 // fp32 throughout
+	switch {
+	case c.rowsPerSeq > 0 && moeWMMA(d):
+		rel = 1.0 / 125 // both operands rounded to bf16, by up to 2^-8 each
+	case moeGroupedForm(d, B, E, K, H, I):
+		rel = 1.0 / 1000 // both operands rounded to fp16, by up to 2^-11 each
+	}
+	act, y := pool[offAct:offY], pool[offY:offScratch]
+	for pair, e := range ids {
+		xr := x[pair/K*H : (pair/K+1)*H]
+		for r := 0; r < I; r++ {
+			g, gMag := moeDot(experts[e].up[r], xr)
+			u, uMag := 0.0, 0.0
+			if gated {
+				u, uMag = g, gMag
+				g, gMag = moeDot(experts[e].gate[r], xr)
+			}
+			want, tol := c.activation(g, u, rel*gMag, rel*uMag)
+			require.InDelta(t, want, float64(act[pair*I+r]), tol+1e-5*math.Abs(want)+1e-7, "activation of pair %d row %d", pair, r)
+		}
+		for r := 0; r < H; r++ {
+			want, mag := moeDot(experts[e].down[r], act[pair*I:(pair+1)*I])
+			require.InDelta(t, want, float64(y[pair*H+r]), rel*mag+1e-7, "output of pair %d row %d", pair, r)
+		}
+	}
+}
+
+func TestMoEFormats(t *testing.T) {
+	bh := harness.NewRaw(t)
+	defer bh.Close()
+	caps := backend.MoECapsOf(bh.D)
+	projections := map[string]backend.MoEProjection{"gate_up": backend.MOE_GATE_UP, "gate_up_situ": backend.MOE_GATE_UP_SITU}
+	if caps.Gateless {
+		projections["up"] = backend.MOE_UP
+	}
+
+	for _, qt := range caps.Formats {
+		n, _, _ := backend.MoEBlock(qt)
+		for name, p := range projections {
+			for _, c := range []struct {
+				name                      string
+				B, E, K, H, I, rowsPerSeq int
+			}{
+				{"decode", 1, 8, 3, 2 * n, n, 0},
+				{"chunks", 23, 4, 2, 2 * n, n, 0},
+				{"tile", 144, 3, 2, 512, 256, 16},
+				{"tile of rows that end within a slab", 48, 4, 2, 256 + n, 3 * n, 16},
+			} {
+				t.Run(fmt.Sprintf("%s %s %s", backend.MoEExpertKernel(p, false, qt), name, c.name), func(t *testing.T) {
+					moeFormatCase{qt, qt, p, c.B, c.E, c.K, c.H, c.I, c.rowsPerSeq}.run(t, bh)
+				})
+			}
+		}
+	}
+
+	if len(caps.Formats) > 1 {
+		for _, rowsPerSeq := range []int{0, 16} {
+			t.Run(fmt.Sprintf("gate and up of another format than down, %d rows a sequence", rowsPerSeq), func(t *testing.T) {
+				moeFormatCase{backend.QUANT_Q_4_K, backend.QUANT_Q_6_K, backend.MOE_GATE_UP, 32, 4, 2, 512, 256, rowsPerSeq}.run(t, bh)
+			})
+			t.Run(fmt.Sprintf("experts without a gate, up of another format than down, %d rows a sequence", rowsPerSeq), func(t *testing.T) {
+				moeFormatCase{backend.QUANT_MX_FP_4, backend.QUANT_Q_4_1, backend.MOE_UP, 32, 4, 2, 96, 64, rowsPerSeq}.run(t, bh)
+			})
+		}
+	}
+	if caps.MaxExperts > 256 {
+		for _, rowsPerSeq := range []int{0, 16} {
+			t.Run(fmt.Sprintf("a layer of 300 experts, %d rows a sequence", rowsPerSeq), func(t *testing.T) {
+				moeFormatCase{backend.QUANT_Q_4_1, backend.QUANT_Q_4_1, backend.MOE_GATE_UP, 32, 300, 4, 64, 32, rowsPerSeq}.run(t, bh)
+			})
+		}
+	}
+}
+
+func TestMoERouteWide(t *testing.T) {
+	bh := harness.NewRaw(t)
+	defer bh.Close()
+	d := bh.D
+	if backend.MoECapsOf(d).MaxExperts <= 256 {
+		return // the platform's router ends at 256 experts (backend.MoECaps)
+	}
+	for _, c := range []struct {
+		name    string
+		B, E, K int
+		biased  bool
+	}{
+		{"one token", 1, 257, 6, false},
+		{"tokens across lane groups", 40, 512, 10, false},
+		{"biased", 40, 300, 8, true},
+		{"biased, narrow", 9, 256, 8, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const H = 64
+			B, E, K := c.B, c.E, c.K
+			x, w := harness.GenerateRandomFloats(21, B*H, -1, 1), harness.GenerateRandomFloats(22, E*H, -1, 1)
+			bias := harness.GenerateRandomFloats(23, E, -0.5, 0.5)
+			offLogits := uint64(B * H)
+			offScratch := offLogits + uint64(B*E)
+			sc := gprogram.MoEScratchLayout(B, K)
+			pool := make([]float32, offScratch+sc.Floats)
+			copy(pool, x)
+			dAct, dW, dUsage := bh.AllocFloats(t, pool), bh.AllocFloats(t, append(append([]float32{}, w...), bias...)), bh.AllocFloats(t, make([]float32, E))
+			for _, p := range []backend.DevicePtr{dAct, dW, dUsage} {
+				defer d.Free(p)
+			}
+			b, flags := gprogram.NewProgramBuilder(), gprogram.MOE_ROUTE_SIGMOID|gprogram.MOE_ROUTE_RENORM
+			if c.biased {
+				b.MoERouteFromHiddenBias(0, 0, uint64(E*H*4), offLogits, offScratch, B, E, H, K, flags, 2, 0)
+			} else {
+				b.MoERouteFromHidden(0, 0, offLogits, offScratch, B, E, H, K, flags, 2, 0)
+			}
+			prog, err := b.Build()
+			require.NoError(t, err)
+			compiled, err := gcompile.CompileProgram(d, bh.Me.Module(), prog, gcompile.PlannedBuffers{ActPool: dAct, Weights: dW, MoEUsage: dUsage})
+			require.NoError(t, err)
+			defer compiled.Release()
+			require.NoError(t, d.ExecutePlannedBulk(compiled.ICB, compiled.NumCommands, bh.Ctx.Stream, compiled.Resources))
+			require.NoError(t, d.CommitDeferred(bh.Ctx.Stream))
+			require.NoError(t, d.SynchronizeDevice())
+			require.NoError(t, d.MemcpyD2H(unsafe.Slice((*byte)(unsafe.Pointer(&pool[0])), len(pool)*4), dAct))
+			usage := make([]int32, E)
+			require.NoError(t, d.MemcpyD2H(harness.IntsBytes(usage), dUsage))
+
+			// rank by the device's own logits, so that near ties cannot flip
+			logits := pool[offLogits:offScratch]
+			score := make([]float32, len(logits))
+			for i, v := range logits {
+				score[i] = v
+				if c.biased {
+					score[i] = float32(1/(1+math.Exp(-float64(v)))) + bias[i%E]
+				}
+			}
+			ids, _ := moeRefRoute(score, B, E, K, true, false, 1)
+			ints := func(off uint64, n int) []int32 {
+				return unsafe.Slice((*int32)(unsafe.Pointer(&pool[offScratch+off])), n)
+			}
+			counts := make([]int32, gprogram.MoEMaxExperts)
+			for tk := 0; tk < B; tk++ {
+				var total float64
+				for _, e := range ids[tk*K : (tk+1)*K] {
+					total += 1 / (1 + math.Exp(-float64(logits[tk*E+e])))
+				}
+				for p := tk * K; p < (tk+1)*K; p++ {
+					assert.Equal(t, int32(ids[p]), ints(sc.Ids, B*K)[p], "expert of pair %d", p)
+					want := 2 / (1 + math.Exp(-float64(logits[tk*E+ids[p]]))) / total
+					assert.InDelta(t, want, pool[offScratch+sc.Wts+uint64(p)], 1e-5, "weight of pair %d", p)
+					counts[ids[p]]++
+				}
+			}
+			assert.Equal(t, counts[:E], ints(sc.Counts, E))
+			assert.Equal(t, counts[:E], usage)
+			var active []int32
+			for e, n := range counts {
+				if n > 0 {
+					active = append(active, int32(e))
+				}
+			}
+			assert.Equal(t, active, ints(sc.Active, len(active)))
+			assert.Equal(t, int32(len(active)), ints(sc.NActive, 1)[0])
+			for _, e := range active {
+				for _, p := range ints(sc.Pairs+uint64(int(e)*B), int(counts[e])) {
+					assert.Equal(t, int(e), ids[p], "pair %d in the list of expert %d", p, e)
+				}
+			}
+		})
+	}
 }

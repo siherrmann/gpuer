@@ -17,8 +17,10 @@ import (
 func TestMoeGroupedKernel(t *testing.T) {
 	// Inkling 2 Mini: hidden 2304, expert intermediate 576, 128 experts, top-8, so nTok/16 pairs per expert.
 	const h, i, e, k = 2304, 576, 128, 8
-	gateUp := func(nTok int) (backend.KernelName, bool) { return moeGroupedKernel(true, false, nTok, k, h, i, e) }
-	down := func(nTok int) (backend.KernelName, bool) { return moeGroupedKernel(false, false, nTok, k, i, h, e) }
+	gateUp := func(nTok int) (backend.KernelName, bool) {
+		return moeGroupedKernel(backend.MOE_GATE_UP, nTok, k, h, i, e)
+	}
+	down := func(nTok int) (backend.KernelName, bool) { return moeGroupedKernel(backend.MOE_DOWN, nTok, k, i, h, e) }
 
 	t.Run("decode stays on the decode form", func(t *testing.T) {
 		_, use := gateUp(1)
@@ -44,23 +46,23 @@ func TestMoeGroupedKernel(t *testing.T) {
 	})
 
 	t.Run("the SiTU variant is picked for a SiTU gate up", func(t *testing.T) {
-		name, use := moeGroupedKernel(true, true, 512, k, h, i, e)
+		name, use := moeGroupedKernel(backend.MOE_GATE_UP_SITU, 512, k, h, i, e)
 		assert.True(t, use)
 		assert.Equal(t, backend.KERNEL_MOE_GATE_UP_SITU_GROUPED_Q4_1, name)
 	})
 
 	t.Run("widths the thresholds cannot speak for keep the decode form", func(t *testing.T) {
-		_, use := moeGroupedKernel(false, false, 4096, k, 128, h, e) // inDim of four k-steps
+		_, use := moeGroupedKernel(backend.MOE_DOWN, 4096, k, 128, h, e) // inDim of four k-steps
 		assert.False(t, use, "too little inDim to amortise the staging")
-		_, use = moeGroupedKernel(false, false, 4096, k, i, 32, e) // outDim under one 64-row tile
+		_, use = moeGroupedKernel(backend.MOE_DOWN, 4096, k, i, 32, e) // outDim under one 64-row tile
 		assert.False(t, use, "most of the output tile would be masked")
-		_, use = moeGroupedKernel(false, false, 4096, k, 300, h, e) // inDim not a whole number of q4_1 blocks
+		_, use = moeGroupedKernel(backend.MOE_DOWN, 4096, k, 300, h, e) // inDim not a whole number of q4_1 blocks
 		assert.False(t, use)
 	})
 
 	t.Run("a degenerate shape is not an error", func(t *testing.T) {
 		for _, c := range [][3]int{{0, k, e}, {512, 0, e}, {512, k, 0}} {
-			_, use := moeGroupedKernel(false, false, c[0], c[1], i, h, c[2])
+			_, use := moeGroupedKernel(backend.MOE_DOWN, c[0], c[1], i, h, c[2])
 			assert.False(t, use, "nTok=%d topK=%d experts=%d", c[0], c[1], c[2])
 		}
 	})
@@ -178,6 +180,34 @@ func TestCompileMoERoute(t *testing.T) {
 		assert.Equal(t, backend.KERNEL_MOE_ROUTE, cmds[0].kernel)
 	})
 
+	t.Run("a layer of more than 256 experts takes the wide router", func(t *testing.T) {
+		cmds, _, err := compileOne(t, compileMoERoute, bufs, driver,
+			func(b *program.ProgramBuilder) *program.ProgramBuilder {
+				return b.MoERoute(0, 4096, 8, 300, 4, program.MOE_ROUTE_SIGMOID, 1, 0)
+			})
+		require.NoError(t, err)
+		assert.Equal(t, backend.KERNEL_MOE_ROUTE_WIDE, cmds[0].kernel)
+		assert.Equal(t, [3]uint32{512, 1, 1}, cmds[0].tg)
+		assert.Len(t, cmds[0].bufArgs, 8)
+
+		cmds, _, err = compileOne(t, compileMoERoute, bufs, driver,
+			func(b *program.ProgramBuilder) *program.ProgramBuilder {
+				return b.MoERouteFromHiddenBias(0, 0, 1024, 4096, 8192, 8, 300, 256, 4, 0, 1, 0)
+			})
+		require.NoError(t, err)
+		assert.Equal(t, backend.KERNEL_MOE_ROUTE_BIAS_WIDE, cmds[1].kernel)
+		assert.Len(t, cmds[1].bufArgs, 9)
+	})
+
+	t.Run("a platform without the wide router refuses such a layer", func(t *testing.T) {
+		var pool constPool
+		op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
+			return b.MoERoute(0, 4096, 8, 300, 4, 0, 1, 0)
+		})
+		_, _, err := compileMoERoute([]program.VMMicroOp{op}, 0, bufs, &pool, baseExpertDriver{driver})
+		assert.ErrorContains(t, err, "unsupported geometry")
+	})
+
 	t.Run("computes the logits itself for the fused form", func(t *testing.T) {
 		cmds, _, err := compileOne(t, compileMoERoute, bufs, driver,
 			func(b *program.ProgramBuilder) *program.ProgramBuilder {
@@ -229,11 +259,20 @@ func TestCompileMoERoute(t *testing.T) {
 	})
 }
 
+// baseExpertDriver is a driver that does not report MoECaps: it has the expert kernels of every platform and no more.
+type baseExpertDriver struct{ backend.GPUDriver }
+
+// wmmaExpertDriver is a driver with every expert kernel, the matrix-unit prefill forms included.
+type wmmaExpertDriver struct{ backend.GPUDriver }
+
+func (wmmaExpertDriver) MoECaps() backend.MoECaps { return backend.MoEAllCaps() }
+func (wmmaExpertDriver) MoEWMMA() bool            { return true }
+
 func TestCompileMoEExpert(t *testing.T) {
 	driver, bufs := newCompileTestBufs(t)
 
 	t.Run("compiles the gate/up projection", func(t *testing.T) {
-		cmds, consumed, err := compileOne(t, compileMoEExpert(true), bufs, driver,
+		cmds, consumed, err := compileOne(t, compileMoEExpert, bufs, driver,
 			func(b *program.ProgramBuilder) *program.ProgramBuilder {
 				return b.MoEGateUp(0, 4096, 8192, 1, 2304, 576, 8, 1234, 0, 128, program.QUANT_Q_4_1)
 			})
@@ -243,7 +282,7 @@ func TestCompileMoEExpert(t *testing.T) {
 	})
 
 	t.Run("compiles the down projection", func(t *testing.T) {
-		cmds, _, err := compileOne(t, compileMoEExpert(false), bufs, driver,
+		cmds, _, err := compileOne(t, compileMoEExpert, bufs, driver,
 			func(b *program.ProgramBuilder) *program.ProgramBuilder {
 				return b.MoEDown(0, 4096, 8192, 1, 576, 2304, 8, 1234, 0, 128, program.QUANT_Q_4_1)
 			})
@@ -253,11 +292,92 @@ func TestCompileMoEExpert(t *testing.T) {
 
 	t.Run("refuses a weight format that has no expert kernel", func(t *testing.T) {
 		var pool constPool
+		for _, quant := range []program.VMQuantType{program.QUANT_FP_32, 200} {
+			op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
+				return b.MoEGateUp(0, 4096, 8192, 1, 2304, 576, 8, 1234, 0, 128, quant)
+			})
+			_, _, err := compileMoEExpert([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
+			assert.ErrorContains(t, err, "no expert kernel")
+		}
+	})
+
+	t.Run("refuses what the platform's kernels do not read", func(t *testing.T) {
+		var pool constPool
+		base := baseExpertDriver{driver}
 		op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
-			return b.MoEGateUp(0, 4096, 8192, 1, 2304, 576, 8, 1234, 0, 128, program.QUANT_Q_4_K)
+			return b.MoEDown(0, 4096, 8192, 1, 512, 256, 8, 1234, 0, 128, program.QUANT_Q_4_K)
 		})
-		_, _, err := compileMoEExpert(true)([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
+		_, _, err := compileMoEExpert([]program.VMMicroOp{op}, 0, bufs, &pool, base)
+		assert.ErrorContains(t, err, "no expert kernel on this platform")
+		op = buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
+			return b.MoEUp(0, 4096, 8192, 1, 512, 256, 8, 0, 128, program.QUANT_Q_4_1, 16)
+		})
+		_, _, err = compileMoEExpert([]program.VMMicroOp{op}, 0, bufs, &pool, base)
+		assert.ErrorContains(t, err, "without a gate")
+	})
+
+	t.Run("refuses tiered units for experts without a gate", func(t *testing.T) {
+		var pool constPool
+		op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
+			return b.MoEUp(0, 4096, 8192, 1, 512, 256, 8, 0, 128, program.QUANT_MOE_TIER, 16)
+		})
+		_, _, err := compileMoEExpert([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
 		assert.ErrorContains(t, err, "no expert kernel")
+	})
+
+	t.Run("every format takes its own kernels, the matrix-unit ones for whole prefill tiles", func(t *testing.T) {
+		tiled := bufs
+		tiled.RowsPerSeq = 160
+		for _, qt := range backend.MoEFormats {
+			quant, ok := program.MoEQuant(qt)
+			require.True(t, ok)
+			for projection, build := range map[backend.MoEProjection]func(*program.ProgramBuilder) *program.ProgramBuilder{
+				backend.MOE_GATE_UP: func(b *program.ProgramBuilder) *program.ProgramBuilder {
+					return b.MoEGateUp(0, 4096, 8192, 160, 256, 300, 2, 1234, 0, 8, quant)
+				},
+				backend.MOE_GATE_UP_SITU: func(b *program.ProgramBuilder) *program.ProgramBuilder {
+					return b.MoEGateUpSiTU(0, 4096, 8192, 160, 256, 300, 2, 1234, 0, 8, quant, 4, 25)
+				},
+				backend.MOE_UP: func(b *program.ProgramBuilder) *program.ProgramBuilder {
+					return b.MoEUp(0, 4096, 8192, 160, 256, 300, 2, 0, 8, quant, 16)
+				},
+				backend.MOE_DOWN: func(b *program.ProgramBuilder) *program.ProgramBuilder {
+					return b.MoEDown(0, 4096, 8192, 160, 256, 300, 2, 1234, 0, 8, quant)
+				},
+			} {
+				scalars := map[backend.MoEProjection]int{backend.MOE_GATE_UP: 5, backend.MOE_GATE_UP_SITU: 7, backend.MOE_UP: 6, backend.MOE_DOWN: 5}[projection]
+				cmds, _, err := compileOne(t, compileMoEExpert, bufs, wmmaExpertDriver{driver}, build)
+				require.NoError(t, err)
+				require.Len(t, cmds, 1)
+				assert.Equal(t, backend.MoEExpertKernel(projection, false, qt), cmds[0].kernel)
+				assert.Equal(t, [3]uint32{75, 8, 1}, cmds[0].grid)
+				assert.Len(t, cmds[0].constOffsets, scalars)
+
+				cmds, _, err = compileOne(t, compileMoEExpert, tiled, wmmaExpertDriver{driver}, build)
+				require.NoError(t, err)
+				require.Len(t, cmds, 1)
+				assert.Equal(t, backend.MoEExpertKernel(projection, true, qt), cmds[0].kernel)
+				assert.Equal(t, [3]uint32{5, 2, 8}, cmds[0].grid)
+				assert.Equal(t, [3]uint32{256, 1, 1}, cmds[0].tg)
+				assert.Len(t, cmds[0].constOffsets, scalars)
+			}
+		}
+	})
+
+	t.Run("up reads the rows of the tokens and down those of the pairs", func(t *testing.T) {
+		for _, c := range []struct {
+			code program.VMOpCode
+			rows int64
+		}{{program.OP_MOE_UP, 4}, {program.OP_MOE_DOWN, 4 * 2}} {
+			var pool constPool
+			op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
+				return b.MoEUp(0, 4096, 8192, 4, 256, 64, 2, 0, 8, program.QUANT_MX_FP_4, 16)
+			})
+			op.OpCode = uint32(c.code)
+			cmds, _, err := compileMoEExpert([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
+			require.NoError(t, err)
+			assert.Equal(t, c.rows*256*4, cmds[0].bufArgs[0].Size())
+		}
 	})
 
 	t.Run("refuses to run without the expert address table", func(t *testing.T) {
@@ -267,7 +387,7 @@ func TestCompileMoEExpert(t *testing.T) {
 		op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
 			return b.MoEGateUp(0, 4096, 8192, 1, 2304, 576, 8, 1234, 0, 128, program.QUANT_Q_4_1)
 		})
-		_, _, err := compileMoEExpert(true)([]program.VMMicroOp{op}, 0, noTable, &pool, driver)
+		_, _, err := compileMoEExpert([]program.VMMicroOp{op}, 0, noTable, &pool, driver)
 		assert.ErrorContains(t, err, "MoETable")
 	})
 
@@ -276,7 +396,7 @@ func TestCompileMoEExpert(t *testing.T) {
 		op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
 			return b.MoEGateUp(0, 4096, 8192, 1, 2300, 576, 8, 1234, 0, 128, program.QUANT_Q_4_1)
 		})
-		_, _, err := compileMoEExpert(true)([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
+		_, _, err := compileMoEExpert([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
 		assert.ErrorContains(t, err, "unsupported geometry")
 	})
 }
@@ -323,7 +443,7 @@ func TestCompileMoETier(t *testing.T) {
 
 	t.Run("one dispatch per tier format", func(t *testing.T) {
 		var pool constPool
-		cmds, consumed, err := compileMoEExpert(true)([]program.VMMicroOp{op(true, 2048, 0)}, 0, bufs, &pool, driver)
+		cmds, consumed, err := compileMoEExpert([]program.VMMicroOp{op(true, 2048, 0)}, 0, bufs, &pool, driver)
 		require.NoError(t, err)
 		assert.Equal(t, 1, consumed)
 		require.Len(t, cmds, 2)
@@ -397,17 +517,17 @@ func TestCompileMoETier(t *testing.T) {
 func TestMoeExpertConsts(t *testing.T) {
 	t.Run("adds the five shape words in order", func(t *testing.T) {
 		var pool constPool
-		got := moeExpertConsts(&pool, false, 8, 2304, 576, 4, 1234, 0, 0)
+		got := moeExpertConsts(&pool, 8, 2304, 576, 4, 1234)
 		require.Len(t, got, 5)
 		for i := 1; i < len(got); i++ {
 			assert.Greaterf(t, got[i], got[i-1], "constant %d is not after the one before", i)
 		}
 	})
 
-	t.Run("adds the two SiTU betas after them", func(t *testing.T) {
+	t.Run("adds what the activation takes after them", func(t *testing.T) {
 		var pool constPool
-		plain := moeExpertConsts(&pool, false, 8, 2304, 576, 4, 1234, 4, 25)
-		situ := moeExpertConsts(&pool, true, 8, 2304, 576, 4, 1234, 4, 25)
+		plain := moeExpertConsts(&pool, 8, 2304, 576, 4, 1234)
+		situ := moeExpertConsts(&pool, 8, 2304, 576, 4, 1234, 4, 25)
 		assert.Len(t, plain, 5)
 		assert.Len(t, situ, 7)
 	})
@@ -416,8 +536,8 @@ func TestMoeExpertConsts(t *testing.T) {
 		// The pool appends; it does not look for a word it already holds, so
 		// two ops of the same shape get two sets of constants.
 		var pool constPool
-		first := moeExpertConsts(&pool, false, 8, 2304, 576, 4, 1234, 0, 0)
-		second := moeExpertConsts(&pool, false, 8, 2304, 576, 4, 1234, 0, 0)
+		first := moeExpertConsts(&pool, 8, 2304, 576, 4, 1234)
+		second := moeExpertConsts(&pool, 8, 2304, 576, 4, 1234)
 		require.Len(t, second, len(first))
 		assert.Greater(t, second[0], first[len(first)-1])
 	})

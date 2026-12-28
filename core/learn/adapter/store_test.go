@@ -78,6 +78,22 @@ func TestStore_appendJSONL(t *testing.T) {
 		st, _, _ := newStore(t)
 		assert.Error(t, st.appendJSONL("x.jsonl", func() {}))
 	})
+
+	for name, tt := range map[string]struct{ before, want string }{
+		"cuts an unfinished line off":               {"{\"a\":1}\n{\"a\":", "{\"a\":1}\n{\"a\":2}\n"},
+		"ends a line that only lacks its break":     {"{\"a\":1}", "{\"a\":1}\n{\"a\":2}\n"},
+		"cuts an unfinished first line off as well": {"{\"a", "{\"a\":2}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, _, _ := newStore(t)
+			path := filepath.Join(st.Dir(), "x.jsonl")
+			require.NoError(t, os.WriteFile(path, []byte(tt.before), 0o644))
+			require.NoError(t, st.appendJSONL("x.jsonl", map[string]int{"a": 2}))
+			b, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(b))
+		})
+	}
 }
 
 func TestNewID(t *testing.T) {

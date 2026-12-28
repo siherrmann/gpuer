@@ -36,6 +36,15 @@ func newBacking(t *testing.T, size int64) (*KVFileBacking, string, *noCopyMockDr
 	return fb, path, d
 }
 
+func TestSupportsKVFile(t *testing.T) {
+	t.Run("a driver that maps host memory does", func(t *testing.T) {
+		assert.True(t, SupportsKVFile(newNoCopyMockDriver(t)))
+	})
+	t.Run("any other does not", func(t *testing.T) {
+		assert.False(t, SupportsKVFile(struct{ backend.GPUDriver }{newCPUDriver(t)}))
+	})
+}
+
 func TestNewKVFileBacking(t *testing.T) {
 	t.Run("a driver without MapHost errors", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "kv.bin")

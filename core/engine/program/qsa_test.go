@@ -9,24 +9,47 @@ import (
 
 func TestProgramBuilder_QSAGroupKey(t *testing.T) {
 	t.Run("records the planes, the gain and the rope", func(t *testing.T) {
-		op := only(t, NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 128, 64, 1e-6, 1e7, 0))
+		op := only(t, NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 128, 1e-6, 0, RoPEConfig{Mode: RO_PE_LEADING, RotaryDim: 64, ThetaBase: 1e7}))
 		assert.Equal(t, uint32(OP_QSA_GROUP_KEY), op.OpCode)
 		assert.Equal(t, [3]uint64{1, 3, 2}, [3]uint64{op.InAOffset, op.InBOffset, op.OutOffset})
 		assert.Equal(t, [3]int32{5, 4, 128}, [3]int32{op.DimM, op.DimN, op.DimK})
 		assert.Equal(t, [2]float32{1e-6, 1e7}, [2]float32{op.ScalarParam1, op.ScalarParam2})
-		assert.Equal(t, uint32(64), op.Pad[1])
+		assert.Equal(t, [4]uint32{64}, [4]uint32(op.Pad[1:5]), "no axes")
 		assert.Zero(t, op.Flags)
 	})
 
 	t.Run("a head dim off the 32-float blocks is refused", func(t *testing.T) {
-		_, err := NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 100, 64, 1e-6, 1e7, 0).Build()
+		_, err := NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 100, 1e-6, 0, RoPEConfig{Mode: RO_PE_LEADING, RotaryDim: 64}).Build()
 		require.Error(t, err)
 	})
 
 	t.Run("more rotary dims than the head has are refused", func(t *testing.T) {
-		_, err := NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 128, 130, 1e-6, 1e7, 0).Build()
+		_, err := NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 128, 1e-6, 0, RoPEConfig{Mode: RO_PE_LEADING, RotaryDim: 130}).Build()
 		require.Error(t, err)
 	})
+
+	t.Run("without rotary dims and base the whole head turns by base 10000", func(t *testing.T) {
+		op := only(t, NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 128, 1e-6, 0, RoPEConfig{Mode: RO_PE_LEADING}))
+		assert.Equal(t, uint32(128), op.Pad[1])
+		assert.Equal(t, float32(10000), op.ScalarParam2)
+	})
+
+	t.Run("records the axes of the frequencies", func(t *testing.T) {
+		op := only(t, NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 128, 1e-6, 0, RoPEConfig{Mode: RO_PE_LEADING, RotaryDim: 64, AxisPairs: [2]int{12, 10}, AxisRows: 8}))
+		assert.Equal(t, [4]uint32{64, 10, 10, 8}, [4]uint32(op.Pad[1:5]))
+	})
+
+	for name, rope := range map[string]RoPEConfig{
+		"another rope mode":              {Mode: RO_PE_NEO_X, RotaryDim: 64},
+		"an odd rotary dim":              {Mode: RO_PE_LEADING, RotaryDim: 63},
+		"more axis pairs than there are": {Mode: RO_PE_LEADING, RotaryDim: 64, AxisPairs: [2]int{30, 10}, AxisRows: 5},
+		"positions for too few rows":     {Mode: RO_PE_LEADING, RotaryDim: 64, AxisPairs: [2]int{12, 10}, AxisRows: 4},
+	} {
+		t.Run(name+" is refused", func(t *testing.T) {
+			_, err := NewProgramBuilder().QSAGroupKey(1, 2, 3, 5, 4, 128, 1e-6, 0, rope).Build()
+			require.ErrorContains(t, err, "QSAGroupKey")
+		})
+	}
 }
 
 func TestProgramBuilder_QSAScore(t *testing.T) {

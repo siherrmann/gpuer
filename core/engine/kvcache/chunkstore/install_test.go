@@ -169,6 +169,25 @@ func TestLoadHandle_installLayer(t *testing.T) {
 		assert.Equal(t, 2, fw.flushes, "one flush per layer, not per wait")
 		equalPositions(t, src, fw.RegionBuffer, 0, 512, func(int) (int, int) { return 0, 512 })
 	})
+
+	t.Run("a finished layer is installed although its load was cancelled", func(t *testing.T) {
+		s, m, toks, src := linStore(t, QuantFP32, 1, 256)
+		pm := s.LookupPrefix(m, toks, len(toks)-1)
+		dst := NewRegionBuffer(m.Geom)
+		h, err := s.Load(context.Background(), m, pm.Hits, dst, 0, LoadOpts{})
+		require.NoError(t, err)
+		lh, ok := h.(*loadHandle)
+		require.True(t, ok)
+		<-lh.slots[0].ready
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		lh.ctx = ctx
+		for range 20 { // select takes either of two ready channels
+			require.NoError(t, lh.installLayer(0))
+		}
+		require.NoError(t, h.Wait())
+		equalPositions(t, src, dst, 0, 256, func(int) (int, int) { return 0, 256 })
+	})
 }
 
 func TestLoadHandle_install(t *testing.T) {

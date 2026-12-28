@@ -112,30 +112,6 @@ __device__ __forceinline__ float mg_attn_shfl_xor(float v, int m) { return __shf
 // Per-thread helper, no launch geometry.
 __device__ __forceinline__ int mg_attn_shfl_down_i(int v, int o) { return __shfl_down(v, o, 32); }
 
-// Sums v across a 32-lane group (Metal simd_sum); every lane receives the total.
-// v: per-lane value.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ float mg_attn_simd_sum(float v) {
-    for (int o = 16; o > 0; o >>= 1) v += mg_attn_shfl_xor(v, o);
-    return v;
-}
-
-// Maximum of v across a 32-lane group (Metal simd_max); every lane receives the result.
-// v: per-lane value.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ float mg_attn_simd_max(float v) {
-    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, mg_attn_shfl_xor(v, o));
-    return v;
-}
-
-// Minimum of v across a 32-lane group (Metal simd_min); every lane receives the result.
-// v: per-lane value.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ float mg_attn_simd_min(float v) {
-    for (int o = 16; o > 0; o >>= 1) v = fminf(v, mg_attn_shfl_xor(v, o));
-    return v;
-}
-
 // Dot product of two float4 values.
 // a, b: operands.
 // Per-thread helper, no launch geometry.
@@ -446,10 +422,10 @@ __device__ __forceinline__ void mg_fd_merge_row(const float* base, unsigned int 
     const float* own = base + (size_t)min(lane, nSplits - 1u) * (size_t)pstride;
     const float mS = lane < nSplits ? own[0] : -1e30f;
     const float lS = lane < nSplits ? own[1] : 0.0f;
-    float m = mg_attn_simd_max(mS);
+    float m = mg_max32(mS);
     if (hasSink) m = fmaxf(m, sinkV);
     const float w = lS != 0.0f ? expf(mS - m) : 0.0f;
-    float l = mg_attn_simd_sum(lS * w);
+    float l = mg_sum32(lS * w);
     if (hasSink) l += expf(sinkV - m);
 
     const int h2 = hd / 2;
@@ -629,11 +605,26 @@ struct mg_attn_blk_q4_1 {
     unsigned char qs[16];
 };
 
+// Offsets a KV plane pointer by a float count, in units of the element type (overloaded per element type).
+// p: KV plane base; floats: offset in floats (a multiple of 32 for block types).
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ const float* mg_kv_at(const float* p, size_t floats) { return p + floats; }
+
+// q8_0 overload of mg_kv_at: advances by floats / 32 blocks.
+// p: q8_0 KV plane base; floats: offset in floats, a multiple of 32.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ const mg_attn_blk_q8_0* mg_kv_at(const mg_attn_blk_q8_0* p, size_t floats) { return p + (floats >> 5); }
+
+// q4_1 overload of mg_kv_at: advances by floats / 32 blocks.
+// p: q4_1 KV plane base; floats: offset in floats, a multiple of 32.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ const mg_attn_blk_q4_1* mg_kv_at(const mg_attn_blk_q4_1* p, size_t floats) { return p + (floats >> 5); }
+
 // Quantizes one 32-float block to q8_0 (scale = amax / 127, round half away from zero): the 32 lanes of a group each hold one element.
 // val: this lane's element; lane: lane 0..31; out: block write.
 // Helper for one 32-lane group, no launch geometry.
 __device__ __forceinline__ void mg_attn_store_block(float val, unsigned int lane, mg_attn_blk_q8_0* out) {
-    float amax = mg_attn_simd_max(fabsf(val));
+    float amax = mg_max32(fabsf(val));
     float scale = amax / 127.0f;
     float inv = (scale > 0.0f) ? (1.0f / scale) : 0.0f;
     int q = (int)roundf(val * inv);
@@ -655,8 +646,8 @@ __device__ __forceinline__ float4 mg_attn_dequant4(const mg_attn_blk_q8_0* b, in
 // val: this lane's element; lane: lane 0..31; out: block write.
 // Helper for one 32-lane group, no launch geometry.
 __device__ __forceinline__ void mg_attn_store_block(float val, unsigned int lane, mg_attn_blk_q4_1* out) {
-    float mn = mg_attn_simd_min(val);
-    float mx = mg_attn_simd_max(val);
+    float mn = mg_min32(val);
+    float mx = mg_max32(val);
     float d = (mx - mn) * (1.0f / 15.0f);
     float inv = (d > 0.0f) ? (1.0f / d) : 0.0f;
     int q = (int)roundf((val - mn) * inv);

@@ -103,6 +103,45 @@ func TestCompileRoPE(t *testing.T) {
 	})
 }
 
+func TestCompileRoPELeading(t *testing.T) {
+	driver, bufs := newCompileTestBufs(t)
+	compileOp := func(t *testing.T, bufs PlannedBuffers, cfg program.RoPEConfig) ([]plannedCmd, *constPool, error) {
+		var pool constPool
+		cfg.Mode, cfg.ThetaBase = program.RO_PE_LEADING, 10000
+		op := buildOp(t, func(b *program.ProgramBuilder) *program.ProgramBuilder {
+			return b.RoPEAdvanced(0, 1024, 8, 4, 64, cfg)
+		})
+		cmds, _, err := compileRoPE([]program.VMMicroOp{op}, 0, bufs, &pool, driver)
+		return cmds, &pool, err
+	}
+
+	t.Run("one position per row", func(t *testing.T) {
+		cmds, pool, err := compileOp(t, bufs, program.RoPEConfig{RotaryDim: 32, BatchedDecode: true})
+		require.NoError(t, err)
+		require.Len(t, cmds, 1)
+		assert.Equal(t, backend.KERNEL_ROPE_LEADING, cmds[0].kernel)
+		for k, w := range map[int]uint32{0: 8, 1: 4, 2: 64, 3: 32, 5: 1, 6: 0, 7: 0, 8: 0} {
+			assert.Equal(t, w, readConstU32(pool, cmds[0].constOffsets[k]), "const %d", k)
+		}
+		assert.Equal(t, bufs.SeqPos, cmds[0].trailingBufArgs[0])
+	})
+
+	t.Run("three-axis positions", func(t *testing.T) {
+		cfg := program.RoPEConfig{RotaryDim: 32, AxisPairs: [2]int{6, 5}, AxisRows: 9}
+		cmds, pool, err := compileOp(t, bufs, cfg)
+		require.NoError(t, err)
+		for k, w := range map[int]uint32{5: 0, 6: 9, 7: 5, 8: 5} {
+			assert.Equal(t, w, readConstU32(pool, cmds[0].constOffsets[k]), "const %d", k)
+		}
+		assert.Equal(t, bufs.MRoPEPositions, cmds[0].trailingBufArgs[0])
+
+		without := bufs
+		without.MRoPEPositions = nil
+		_, _, err = compileOp(t, without, cfg)
+		require.ErrorContains(t, err, "MRoPEPositions")
+	})
+}
+
 func TestCompileKVStore(t *testing.T) {
 	driver, bufs := newCompileTestBufs(t)
 

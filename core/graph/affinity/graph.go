@@ -2,6 +2,7 @@ package affinity
 
 import (
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/graph"
@@ -390,33 +391,29 @@ func (g *Graph) Decay(f, eps float32) {
 	}
 }
 
-// Remove deletes all edges of node u (forgetting).
+// Remove deletes all edges of node u (forgetting). It looks at every row: the degree cap of u may have evicted an edge its
+// neighbour still has.
 func (g *Graph) Remove(u int32) {
-	r := g.rows[u]
-	if r == nil {
-		return
+	if r := g.rows[u]; r != nil {
+		g.edges -= len(r.to)
+		g.rows[u] = nil
 	}
 	c := g.c
-	for _, t := range r.to {
-		o := g.rows[t]
+	for t, o := range g.rows {
 		if o == nil {
 			continue
 		}
-		for i, w := range o.to {
-			if w != u {
-				continue
-			}
-			nr := &row{to: make([]int32, 0, len(o.to)-1), x: make([]float32, 0, len(o.x)-c)}
-			nr.to = append(append(nr.to, o.to[:i]...), o.to[i+1:]...)
-			nr.x = append(append(nr.x, o.x[:i*c]...), o.x[(i+1)*c:]...)
-			if len(nr.to) == 0 {
-				nr = nil
-			}
-			g.rows[t] = nr
-			g.edges--
-			break
+		i := slices.Index(o.to, u)
+		if i < 0 {
+			continue
 		}
+		nr := &row{to: make([]int32, 0, len(o.to)-1), x: make([]float32, 0, len(o.x)-c)}
+		nr.to = append(append(nr.to, o.to[:i]...), o.to[i+1:]...)
+		nr.x = append(append(nr.x, o.x[:i*c]...), o.x[(i+1)*c:]...)
+		if len(nr.to) == 0 {
+			nr = nil
+		}
+		g.rows[t] = nr
+		g.edges--
 	}
-	g.edges -= len(r.to)
-	g.rows[u] = nil
 }

@@ -161,7 +161,7 @@ func Read(path string) (*File, error) {
 		return nil, fmt.Errorf("lorafile: %s is too short", path)
 	}
 	hl := int64(binary.LittleEndian.Uint64(raw))
-	if hl < 0 || 8+hl > int64(len(raw)) {
+	if hl < 0 || hl > int64(len(raw))-8 {
 		return nil, fmt.Errorf("lorafile: %s has a corrupt header", path)
 	}
 	var header map[string]json.RawMessage

@@ -352,6 +352,19 @@ func TestSegment_Count(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, n)
 	})
+
+	t.Run("counts a pattern longer than a sample", func(t *testing.T) {
+		stream := make([]uint32, 1000)
+		for i := range stream {
+			stream[i] = 7
+		}
+		s := BuildSegment(stream)
+		for _, m := range []int{2, sampleKey, sampleKey + 4} {
+			n, err := s.Count(stream[:m])
+			require.NoError(t, err)
+			assert.Equalf(t, 1000-m+1, n, "pattern of %d", m)
+		}
+	})
 }
 
 func TestSegment_Lookup(t *testing.T) {

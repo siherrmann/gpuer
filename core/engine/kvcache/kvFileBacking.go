@@ -51,6 +51,12 @@ type KVFileBacking struct {
 	fresh bool
 }
 
+// SupportsKVFile reports whether driver can work on a mapped file: it has to address host memory in place.
+func SupportsKVFile(driver backend.GPUDriver) bool {
+	_, ok := driver.(backend.HostMapper)
+	return ok
+}
+
 // NewKVFileBacking maps bytes bytes of a file as the KV pool, for a context
 // that does not fit in memory. The driver has to be a backend.HostMapper; any
 // other driver is an error.

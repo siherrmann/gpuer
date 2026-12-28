@@ -152,6 +152,15 @@ func TestOnline_Repair(t *testing.T) {
 		o.Repair(0, 4)
 		assert.Equal(t, want, o.pg[8])
 	})
+
+	t.Run("a record larger than a page keeps the one it has to itself", func(t *testing.T) {
+		o := NewOnline(clique2(), []uint32{10, 10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 4, 1, 1)
+		o.Insert(0)
+		o.Insert(1)
+		require.Equal(t, 2, o.Layout().NPages)
+		assert.Zero(t, o.Repair(0, 2))
+		assert.Equal(t, 2, o.Layout().NPages)
+	})
 }
 
 func TestOnline_Layout(t *testing.T) {

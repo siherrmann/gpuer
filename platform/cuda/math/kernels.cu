@@ -15,6 +15,7 @@
 #include "shaders/matmul.cu"
 #include "shaders/deltanet.cu"
 #include "shaders/hyperconn.cu"
+#include "shaders/streams.cu"
 #include "shaders/kquant.cu"
 #include "shaders/hadamard.cu"
 #include "shaders/sampler.cu"

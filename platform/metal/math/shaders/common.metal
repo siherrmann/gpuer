@@ -131,3 +131,11 @@ inline float mg_q5k_weight(device const uchar* sbPtr, int inSb) {
     return (float)q * sc - m_val;
 }
 
+
+// Axis (0 T, 1 H, 2 W) that frequency i of a three-axis rotation takes its position from: T H W T H W ... until an axis has all its frequencies, then T.
+// i: frequency index; pairsH, pairsW: frequencies of the H and the W axis (both 0 = everything on axis 0).
+// Per-thread helper, no launch geometry.
+inline uint mg_rope_axis(uint i, uint pairsH, uint pairsW) {
+    const uint m = i % 3u;
+    return (m == 1u && i < 3u * pairsH) ? 1u : (m == 2u && i < 3u * pairsW) ? 2u : 0u;
+}

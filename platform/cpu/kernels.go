@@ -226,3 +226,6 @@ func (d *Driver) PadRowSkip() bool { return true }
 // tree can be verified in one pass. The CPU kernels mirror the ROCm ones
 // (math/kernels_attention.go, kernels_kv.go, kernels_tree.go).
 func (d *Driver) TreeAttention() bool { return true }
+
+// MoECaps reports that the CPU has every routed-expert kernel (platform/cpu/math/kernels_moe.go).
+func (d *Driver) MoECaps() backend.MoECaps { return backend.MoEAllCaps() }

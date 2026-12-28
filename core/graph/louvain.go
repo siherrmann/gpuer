@@ -8,12 +8,13 @@ import "math/rand"
 func Louvain(g *Graph, gamma float64, seed int64) [][]int32 {
 	n := g.N()
 	cur := g
+	loops := make([]float64, n) // weight inside each node of cur, both directions
 	// map from original node to node of the current aggregated graph
 	nodeOf := arrivalOrder(n)
 	var levels [][]int32
 	rng := rand.New(rand.NewSource(seed))
 	for lvl := 0; lvl < 12; lvl++ {
-		comm, moved := localMove(cur, gamma, rng)
+		comm, moved := localMove(cur, loops, gamma, rng)
 		if !moved && lvl > 0 {
 			break
 		}
@@ -35,7 +36,7 @@ func Louvain(g *Graph, gamma float64, seed int64) [][]int32 {
 		if len(remap) == cur.N() {
 			break
 		}
-		cur = aggregate(cur, comm, len(remap))
+		cur, loops = aggregate(cur, loops, comm, len(remap))
 		for v := 0; v < n; v++ {
 			nodeOf[v] = lab[v]
 		}
@@ -46,7 +47,9 @@ func Louvain(g *Graph, gamma float64, seed int64) [][]int32 {
 	return levels
 }
 
-func localMove(g *Graph, gamma float64, rng *rand.Rand) ([]int32, bool) {
+// localMove moves nodes into the community of a neighbour as long as that raises the modularity. The weight inside a node counts
+// for its degree.
+func localMove(g *Graph, loops []float64, gamma float64, rng *rand.Rand) ([]int32, bool) {
 	n := g.N()
 	comm := make([]int32, n)
 	k := make([]float64, n) // weighted degree
@@ -56,6 +59,7 @@ func localMove(g *Graph, gamma float64, rng *rand.Rand) ([]int32, bool) {
 		for _, x := range w {
 			k[u] += float64(x)
 		}
+		k[u] += loops[u]
 		m2 += k[u]
 		comm[u] = int32(u)
 	}
@@ -106,21 +110,21 @@ func localMove(g *Graph, gamma float64, rng *rand.Rand) ([]int32, bool) {
 	return comm, any
 }
 
-func aggregate(g *Graph, comm []int32, nc int) *Graph {
-	b := NewBuilder(nc)
+// aggregate makes every community a node: the edges between two communities become one, those inside its loop.
+func aggregate(g *Graph, loops []float64, comm []int32, nc int) (*Graph, []float64) {
+	b, inside := NewBuilder(nc), make([]float64, nc)
 	for u := 0; u < g.N(); u++ {
+		inside[comm[u]] += loops[u]
 		to, w := g.Row(int32(u))
 		for i, v := range to {
-			if int32(u) < v || comm[u] != comm[v] {
-				if int32(u) <= v { // each undirected edge once
-					if comm[u] != comm[v] {
-						b.Add(comm[u], comm[v], w[i])
-					}
-				}
+			if comm[u] == comm[v] {
+				inside[comm[u]] += float64(w[i])
+			} else if int32(u) < v { // each undirected edge once
+				b.Add(comm[u], comm[v], w[i])
 			}
 		}
 	}
-	return b.Build()
+	return b.Build(), inside
 }
 
 // DendrogramOrder sorts nodes lexicographically by their labels from the coarsest level down to the finest, ties

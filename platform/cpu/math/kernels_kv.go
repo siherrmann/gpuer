@@ -19,6 +19,7 @@ func attnU32View(b []byte) []uint32 {
 
 func init() {
 	regKernel(backend.KERNEL_ROPE_PAIRWISE, ropePairwise)
+	regKernel(backend.KERNEL_ROPE_LEADING, ropeLeading)
 	regKernel(backend.KERNEL_ROPE_NEOX_KVSTORE, ropeNeoxKCacheFuse)
 	regKernel(backend.KERNEL_MROPE_ROTATE, mropeRotate)
 	regKernel(backend.KERNEL_KV_STORE, kvCacheStore)
@@ -148,6 +149,92 @@ func ropeRows(name string, q, k []float32, nHeads, nKV, hd, rotDim int, theta fl
 	}
 	parallelMACs(rows, (nHeads+nKV)*hd+halfRot*40, work)
 	return nil
+}
+
+// ropeLeading is rope_leading_kernel: rotates the first rotDim dims of every Q head, and of every K head if present,
+// pairing dim i with dim i + rotDim/2. A row's position comes from the positions buffer (batched decode, or three axes
+// axisStride entries apart), else from the state block; a row whose position there is negative is padding and stays.
+func ropeLeading(a *kargs) error {
+	const name = backend.KERNEL_ROPE_LEADING
+	q, k := attnSpanF32(a, 0), attnSpanF32(a, 1)
+	nHeads, nKV, hd, rot := a.n(3), a.n(4), a.n(5), a.n(6)
+	theta, batched, stride, pairsH, pairsW := a.fl(7), a.n(8) != 0, a.n(9), a.n(10), a.n(11)
+	if a.err != nil {
+		return a.err
+	}
+	if rot < 2 || rot%2 != 0 || rot > hd {
+		return fmt.Errorf("cpu %s: %d rotary dims of heads of %d", name, rot, hd)
+	}
+	tokenPos, rows := attnState(a, 2, 0), max(attnState(a, 2, 3), 1)
+	var positions []int32
+	if (batched || stride > 0) && a.has(12) {
+		positions = a.i32(12)
+		if err := attnNeed(name, "positions", len(positions), 2*stride+rows); err != nil {
+			return err
+		}
+	} else if stride > 0 {
+		return fmt.Errorf("cpu %s: three-axis rotation without positions", name)
+	}
+	if err := attnNeed(name, "q", len(q), rows*nHeads*hd); err != nil {
+		return err
+	}
+	if k == nil {
+		nKV = 0
+	}
+	if err := attnNeed(name, "k", len(k), rows*nKV*hd); err != nil {
+		return err
+	}
+	half := rot / 2
+	den := ropeDen(float64(theta), rot, half)
+	parallelMACs(rows, (nHeads+nKV)*rot+half*40, func(lo, hi int) {
+		cos, sin := make([]float32, half), make([]float32, half)
+		for r := lo; r < hi; r++ {
+			if positions != nil && positions[r] < 0 {
+				continue
+			}
+			for i := range cos {
+				pos := tokenPos
+				switch {
+				case positions != nil:
+					pos = int(positions[ropeAxis(i, pairsH, pairsW)*stride+r])
+				case !batched:
+					pos += r
+				}
+				s, c := math.Sincos(float64(pos) / den[i])
+				cos[i], sin[i] = float32(c), float32(s)
+			}
+			rotateLeading(q[r*nHeads*hd:], nHeads, hd, cos, sin)
+			if nKV > 0 {
+				rotateLeading(k[r*nKV*hd:], nKV, hd, cos, sin)
+			}
+		}
+	})
+	return nil
+}
+
+// ropeAxis is the position axis (0 T, 1 H, 2 W) of frequency i when the frequencies go to T, H and W in turn until H
+// has pairsH and W has pairsW of them; T takes the rest.
+func ropeAxis(i, pairsH, pairsW int) int {
+	switch axis := i % 3; {
+	case axis == 1 && i < 3*pairsH, axis == 2 && i < 3*pairsW:
+		return axis
+	}
+	return 0
+}
+
+// rotateLeading rotates the first 2*len(cos) dims of each of heads vectors of hd dims in x, pairing dim i with dim
+// i + len(cos).
+func rotateLeading(x []float32, heads, hd int, cos, sin []float32) {
+	half := len(cos)
+	for h := 0; h < heads; h++ {
+		vec := x[h*hd:][:2*half]
+		for i, c := range cos {
+			s := sin[i]
+			x1, x2 := vec[i], vec[i+half]
+			vec[i] = x1*c - x2*s
+			vec[i+half] = x1*s + x2*c
+		}
+	}
 }
 
 // ropeNeoxKCacheFuse is rope_neox_kvstore_kernel: applies NeoX-style RoPE

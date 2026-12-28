@@ -94,12 +94,12 @@ func (r *VMRunner) plannedBuffersFor(stateBuf backend.DevicePtr, bufs VMBuffers)
 		DeltaNetState: bufs.DeltaNetState, DeltaNetConvHistory: bufs.DeltaNetConvHistory,
 		WeightChunks:   bufs.WeightChunks,
 		KVChunks:       bufs.KVChunks,
-		MRoPEPositions: bufs.MRoPEPositions,
-		AttnMass:       bufs.AttnMass,
-		HadamardSigns:  bufs.HadamardSigns,
-		LoRA:           bufs.LoRA,
-		MoETable:       bufs.MoETable,
-		MoEUsage:       bufs.MoEUsage,
+		MRoPEPositions: bufs.MRoPEPositions, MRoPEBlockPositions: bufs.MRoPEBlockPositions,
+		AttnMass:      bufs.AttnMass,
+		HadamardSigns: bufs.HadamardSigns,
+		LoRA:          bufs.LoRA,
+		MoETable:      bufs.MoETable,
+		MoEUsage:      bufs.MoEUsage,
 	}
 }
 

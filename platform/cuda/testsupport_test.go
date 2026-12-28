@@ -214,7 +214,7 @@ func installFakeExtras(t *testing.T) (registered *[]unsafe.Pointer, events *[]st
 }
 
 const attnEntries = ".visible .entry flash_decode_partial_kernel(\n.visible .entry kv_tree_compact_kernel(\n"
-const wmmaEntries = ".visible .entry flash_prefill_wmma_h128_icb_kernel(\n.visible .entry packed_gemm_f16_wmma_kernel(\n.visible .entry moe_down_wmma_bf16_q4_1_icb_kernel(\n"
+const wmmaEntries = ".visible .entry flash_prefill_wmma_h128_icb_kernel(\n.visible .entry packed_gemm_f16_wmma_kernel(\n.visible .entry moe_up_wmma_bf16_icb_kernel(\n"
 
 // keepAttribute restores CuDeviceGetAttribute when the test ends.
 func keepAttribute(t *testing.T) {
@@ -283,8 +283,9 @@ var (
 	_ interface{ PLEProjWMMA() bool }               = (*Driver)(nil)
 	_ interface{ PLEProjGEMV() bool }               = (*Driver)(nil)
 	_ interface{ MoEWMMA() bool }                   = (*Driver)(nil)
-	_ interface{ MoEWMMA2() bool }                  = (*Driver)(nil)
+	_ backend.MoESupport                            = (*Driver)(nil)
 	_ interface{ Conv2DWMMA() bool }                = (*Driver)(nil)
+	_ interface{ StreamKernels() bool }             = (*Driver)(nil)
 	_ interface{ NeedsPointerArgICBKernels() bool } = (*Driver)(nil)
 	_ interface{ EnsureCurrent() func() }           = (*Driver)(nil)
 )

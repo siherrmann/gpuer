@@ -58,45 +58,64 @@ __device__ __forceinline__ float mg_softcap(float x, float capVal) {
     return capVal * tanhf(x / capVal);
 }
 
-// Sum of val across one wave (warpSize lanes) via shuffle-down; lane 0 receives the total.
+// The value of another lane of the same 16. CTRL is a DPP control of the ISA; the exchange is part of an ALU instruction, while __shfl_* goes
+// through the LDS unit (ds_bpermute) and costs a memory round trip each time.
+// v: per-lane value.
+// Wave-level helper, called by every lane of the group.
+#define MG_DPP_PAIRS 0xB1       // quad_perm [1,0,3,2]
+#define MG_DPP_QUAD_HALVES 0x4E // quad_perm [2,3,0,1]
+#define MG_DPP_MIRROR_8 0x141   // row_half_mirror
+#define MG_DPP_MIRROR_16 0x140  // row_mirror
+template <int CTRL>
+__device__ __forceinline__ float mg_dpp(float v) {
+    return __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(v), CTRL, 0xF, 0xF, true));
+}
+
+// The value of a lane of the other 16 of the same 32, 0 if they are idle (a block of 16 threads). Which lane is not specified, so the 16 must
+// agree on the value.
+// v: value, equal in every lane of a 16.
+// Wave-level helper, called by every lane of the group.
+__device__ __forceinline__ float mg_other_row(float v) {
+#if defined(__GFX10__) || defined(__GFX11__) || defined(__GFX12__)
+    const unsigned x = (unsigned)__float_as_int(v);
+    unsigned y = __builtin_amdgcn_permlanex16(x, x, 0u, 0u, false, true);
+    __asm__ __volatile__("" : "+v"(y)); // else the compiler moves the exchange into a branch only some lanes take, and it reads idle ones
+    return __int_as_float((int)y);
+#else
+    return __shfl_xor(v, 16, 32);
+#endif
+}
+
+// Sum, maximum and minimum of v across a group of 32 lanes; every lane receives the result.
+// v: per-lane value.
+// Wave-level helpers, called by every lane of the group; a wave64 has two groups.
+#define MG_REDUCE_32(NAME, OP) \
+__device__ __forceinline__ float NAME(float v) { \
+    v = OP(v, mg_dpp<MG_DPP_PAIRS>(v)); \
+    v = OP(v, mg_dpp<MG_DPP_QUAD_HALVES>(v)); \
+    v = OP(v, mg_dpp<MG_DPP_MIRROR_8>(v)); \
+    v = OP(v, mg_dpp<MG_DPP_MIRROR_16>(v)); \
+    return OP(v, mg_other_row(v)); \
+}
+#define MG_ADD(a, b) ((a) + (b))
+MG_REDUCE_32(mg_sum32, MG_ADD)
+MG_REDUCE_32(mg_max32, fmaxf)
+MG_REDUCE_32(mg_min32, fminf)
+
+// Sum of val across one wave (warpSize lanes); every lane receives the total.
 // val: per-lane partial value.
 // Wave-level helper, called by every lane of the wave; uses warpSize for wave32/wave64 portability.
 __device__ __forceinline__ float mg_warp_reduce_sum(float val) {
-    for (int offset = warpSize / 2; offset > 0; offset /= 2) {
-        val += __shfl_down(val, offset);
-    }
-    return val;
+    val = mg_sum32(val);
+    return warpSize == 64 ? val + __shfl_xor(val, 32) : val;
 }
 
-// Maximum of val across one wave (warpSize lanes) via shuffle-down; lane 0 receives the maximum.
+// Maximum of val across one wave (warpSize lanes); every lane receives the maximum.
 // val: per-lane value.
 // Wave-level helper, called by every lane of the wave; uses warpSize for wave32/wave64 portability.
 __device__ __forceinline__ float mg_warp_reduce_max(float val) {
-    for (int offset = warpSize / 2; offset > 0; offset /= 2) {
-        float tmp = __shfl_down(val, offset);
-        if (tmp > val) val = tmp;
-    }
-    return val;
-}
-
-// Sum of val across one wave (warpSize lanes) via shuffle-xor; every lane receives the total.
-// val: per-lane partial value.
-// Wave-level helper, called by every lane of the wave; uses warpSize for wave32/wave64 portability.
-__device__ __forceinline__ float mg_warp_reduce_sum_all(float val) {
-    for (int offset = warpSize / 2; offset > 0; offset /= 2) {
-        val += __shfl_xor(val, offset);
-    }
-    return val;
-}
-
-// Maximum of val across one wave (warpSize lanes) via shuffle-xor; every lane receives the maximum.
-// val: per-lane value.
-// Wave-level helper, called by every lane of the wave; uses warpSize for wave32/wave64 portability.
-__device__ __forceinline__ float mg_warp_reduce_max_all(float val) {
-    for (int offset = warpSize / 2; offset > 0; offset /= 2) {
-        val = fmaxf(val, __shfl_xor(val, offset));
-    }
-    return val;
+    val = mg_max32(val);
+    return warpSize == 64 ? fmaxf(val, __shfl_xor(val, 32)) : val;
 }
 
 // Sum of val across the whole block; every thread receives the total. Safe to call back to back (the shared slot is read into a register and re-synced).

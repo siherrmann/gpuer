@@ -348,6 +348,52 @@ extern "C" __global__ void rope_pairwise_icb_kernel(
     mg_rope_pairwise_entry(q, k, tokenPosPtr, *pNumHeads, *pNumKVHeads, *pHeadDim, *pTheta, *pRotDim, *pMode, seqPos);
 }
 
+// Axis (0 T, 1 H, 2 W) that frequency i of a three-axis rotation takes its position from: T H W T H W ... until an axis has all its frequencies, then T.
+// i: frequency index; pairsH, pairsW: frequencies of the H and the W axis (both 0 = everything on axis 0).
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ unsigned int mg_rope_axis(unsigned int i, unsigned int pairsH, unsigned int pairsW) {
+    const unsigned int m = i % 3u;
+    return (m == 1u && i < 3u * pairsH) ? 1u : (m == 2u && i < 3u * pairsW) ? 2u : 0u;
+}
+
+// Rotates one pair (a, b) by the angle whose cosine and sine are c and s.
+// a, b: the pair, read and written.
+// Per-thread helper, no launch geometry.
+__device__ __forceinline__ void mg_rope_turn(float& a, float& b, float c, float s) {
+    const float x = a, y = b;
+    a = x * c - y * s;
+    b = x * s + y * c;
+}
+
+// RoPE inside the leading rotary dims of every head: dim i pairs with dim i + rotDim/2, dims from rotDim on stay (neox mode of rope_pairwise pairs i with i + headDim/2 whatever rotDim is). Scalars are device pointers (compiled-plan binding), so this is also the ICB entry.
+// q: [rows, numHeads, headDim] f32 read/write; k: [rows, numKVHeads, headDim] f32 read/write or null; state: state block, [0] = token position, [3] = active rows; pNumHeads, pNumKVHeads, pHeadDim, pRotDim (even), pTheta: shape and frequency base; pBatchedDecode: 1 = positions[row], 0 = token position + row; pAxisStride: 0, or the entries between the T, H and W positions of a row, which positions then holds; pPairsH, pPairsW: as mg_rope_axis; positions: i32 read or null, negative = padding row, left alone.
+// Launch: 1D grid-stride over numHeads * rotDim / 2 pairs; grid.y strides the rows.
+extern "C" __global__ void rope_leading_kernel(
+    float* q, float* k, const unsigned int* state,
+    const unsigned int* pNumHeads, const unsigned int* pNumKVHeads, const unsigned int* pHeadDim, const unsigned int* pRotDim, const float* pTheta,
+    const unsigned int* pBatchedDecode, const unsigned int* pAxisStride, const unsigned int* pPairsH, const unsigned int* pPairsW, const int* positions
+) {
+    const unsigned int heads = *pNumHeads, kvHeads = k ? *pNumKVHeads : 0u, headDim = *pHeadDim, half = *pRotDim / 2u, stride = *pAxisStride;
+    const unsigned int rows = state[3] > 1u ? state[3] : 1u;
+    const bool own = positions && (stride > 0u || *pBatchedDecode != 0u);
+    for (unsigned int id = blockIdx.x * blockDim.x + threadIdx.x; id < heads * half; id += gridDim.x * blockDim.x) {
+        const unsigned int head = id / half, i = id % half;
+        const float denom = powf(*pTheta, (float)(2u * i) / (float)(2u * half));
+        const unsigned int axis = mg_rope_axis(i, *pPairsH, *pPairsW) * stride;
+        for (unsigned int row = blockIdx.y; row < rows; row += gridDim.y) {
+            if (own && positions[row] < 0) continue;
+            const int pos = own ? positions[axis + row] : (int)state[0] + (*pBatchedDecode != 0u ? 0 : (int)row);
+            const float ang = (float)pos / denom, c = cosf(ang), s = sinf(ang);
+            float* qh = q + ((size_t)row * heads + head) * headDim + i;
+            mg_rope_turn(qh[0], qh[half], c, s);
+            if (head < kvHeads) {
+                float* kh = k + ((size_t)row * kvHeads + head) * headDim + i;
+                mg_rope_turn(kh[0], kh[half], c, s);
+            }
+        }
+    }
+}
+
 // Shared body of rope_neox_kvstore_kernel and its ICB twin: neox RoPE whose rotated k goes straight into the KV cache.
 // q, k, kCache: see rope_neox_kvstore_kernel; state: state block, [0] = token position, [1] = cache length (null = 0 and 4096); numHeads, numKVHeads, headDim, theta, rotDim: rotation shape; windowSize: ring length (0 = linear cache); circular: nonzero = ring mode.
 // Launch: 1D grid-stride over (head, pair).
@@ -478,6 +524,23 @@ extern "C" __global__ void vision_rope2d_kernel(
 ) {
     unsigned int id = blockIdx.x * blockDim.x + threadIdx.x;
     mg_vision_rope2d_op(q, k, hPos, wPos, seqLen, nHeads, headDim, theta, id);
+}
+
+// Axial 2D RoPE of the Pixtral towers: neighbouring dims (2t, 2t+1) are a pair, the first half of the head turns with the row, the second with the column. The frequencies theta^(-2t'/headDim) are dealt out in turn: even t' to the rows, odd t' to the columns (vision_rope2d gives both axes the same ones).
+// x: [rows, heads, headDim] f32 read/write; hPos, wPos: [rows] i32 read; rows, heads, headDim: shape, headDim a multiple of 4; theta: frequency base.
+// Launch: 1D, at least rows*heads*headDim/2 threads.
+extern "C" __global__ void rope_axial_kernel(float* x, const int* hPos, const int* wPos, int rows, int heads, int headDim, float theta) {
+    const size_t id = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned pairs = (unsigned)headDim / 2u, quarter = pairs / 2u;
+    const size_t perRow = (size_t)heads * pairs;
+    if (id >= (size_t)rows * perRow) return;
+    const unsigned t = (unsigned)(id % pairs), row = (unsigned)(id / perRow);
+    const bool column = t >= quarter;
+    const unsigned f = column ? 2u * (t - quarter) + 1u : 2u * t;
+    const float ang = (float)(column ? wPos : hPos)[row] / powf(theta, (float)(2u * f) / (float)headDim);
+    const float c = cosf(ang), s = sinf(ang), a = x[2 * id], b = x[2 * id + 1];
+    x[2 * id] = a * c - b * s;
+    x[2 * id + 1] = a * s + b * c;
 }
 
 // Gemma-4 vision-tower axial 2D RoPE: two independent rotate-half rotations of headDim/4, the x-keyed pair in the first half of the head and the y-keyed pair in the second; one thread does both since they share the frequency.

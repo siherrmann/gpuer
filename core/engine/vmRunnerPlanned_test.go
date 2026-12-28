@@ -120,8 +120,10 @@ func TestVMRunner_plannedBuffersFor(t *testing.T) {
 
 	t.Run("maps every VMBuffers field and memory manager buffer", func(t *testing.T) {
 		got := runner.plannedBuffersFor(state, VMBuffers{
-			RowsPerSeq: 8, Weights: w, KV: kv, OutputRing: ring, KVQuantFmt: "q8_0", KVQuantBlkBytes: 36,
+			RowsPerSeq: 8, Weights: w, KV: kv, OutputRing: ring, KVQuantFmt: "q8_0", KVQuantBlkBytes: 36, MRoPEPositions: w, MRoPEBlockPositions: kv,
 		})
+		assert.Equal(t, w.Uintptr(), got.MRoPEPositions.Uintptr())
+		assert.Equal(t, kv.Uintptr(), got.MRoPEBlockPositions.Uintptr())
 		assert.Equal(t, 8, got.RowsPerSeq)
 		assert.Equal(t, w.Uintptr(), got.Weights.Uintptr())
 		assert.Equal(t, kv.Uintptr(), got.KV.Uintptr())
@@ -138,6 +140,7 @@ func TestVMRunner_plannedBuffersFor(t *testing.T) {
 		assert.Nil(t, got.SeqPos)
 		assert.Nil(t, got.DeltaNetState)
 		assert.Nil(t, got.MRoPEPositions)
+		assert.Nil(t, got.MRoPEBlockPositions)
 		assert.Nil(t, got.HadamardSigns)
 		assert.Empty(t, got.WeightChunks)
 		assert.Empty(t, got.KVChunks)

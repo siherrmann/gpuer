@@ -46,7 +46,11 @@ func (h *loadHandle) installLayer(i int) error {
 	select {
 	case <-slot.ready:
 	case <-h.ctx.Done():
-		return h.ctx.Err()
+		select {
+		case <-slot.ready: // a finished load is cancelled too, its layers are there
+		default:
+			return h.ctx.Err()
+		}
 	}
 	h.waitNs.Add(int64(time.Since(tw)))
 	slot.once.Do(func() {

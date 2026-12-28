@@ -479,6 +479,19 @@ func (e *MathEngineBase) QuantizedMatMulHalf(ctx backend.DriverContext, A, B, C 
 	return e.Driver.LaunchKernel(fn, (N+63)/64, (M+rows-1)/rows, 1, 256, 1, 1, 0, ctx.Stream, A, B, C, uint32(M), uint32(K), uint32(N), code)
 }
 
+// denseGEMV names the GEMV kernels of an unquantised weight format, for one activation row and for up to 16. They launch alike.
+func denseGEMV(q backend.QuantType) (single, batched backend.KernelName, ok bool) {
+	switch q {
+	case backend.QUANT_FP_32:
+		return backend.KERNEL_GEMV_F32, backend.KERNEL_GEMV_BATCHED_F32, true
+	case backend.QUANT_FP_16:
+		return backend.KERNEL_GEMV_F16, backend.KERNEL_GEMV_BATCHED_F16, true
+	case backend.QUANT_BF_16:
+		return backend.KERNEL_GEMV_BF16, backend.KERNEL_GEMV_BATCHED_BF16, true
+	}
+	return "", "", false
+}
+
 // quantizedGEMV runs a fused dequantize+GEMV kernel for quantTypeB when one
 // exists for this shape, picking per-row, batched, or WMMA kernel variants by
 // M; it returns done=false when no matching kernel/block size is available so
@@ -487,15 +500,10 @@ func (e *MathEngineBase) quantizedGEMV(ctx backend.DriverContext, A, B, C backen
 	if M < 1 || N < 1 || K < 1 {
 		return false, nil
 	}
-	if quantTypeB == backend.QUANT_FP_16 || quantTypeB == backend.QUANT_BF_16 {
-		// Dense fp16 / bf16 weights: one 1024-thread block per output row for M=1 (the compiled
+	if single, batched, dense := denseGEMV(quantTypeB); dense {
+		// Dense weights: one 1024-thread block per output row for M=1 (the compiled
 		// path's launch), the weight-streaming batched kernel for 2..16 rows, a per-row
 		// loop beyond that. No K alignment requirement: the kernels handle any inDim.
-		single, batched := backend.KERNEL_GEMV_F16, backend.KERNEL_GEMV_BATCHED_F16
-		if quantTypeB == backend.QUANT_BF_16 {
-			// same launch shapes, same oracle tests (tests/shaders/quantization_test.go)
-			single, batched = backend.KERNEL_GEMV_BF16, backend.KERNEL_GEMV_BATCHED_BF16
-		}
 		sfn := e.getKernel(single)
 		if sfn == nil {
 			return false, nil

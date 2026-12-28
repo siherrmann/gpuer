@@ -2,6 +2,7 @@ package gpubase
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -906,6 +907,22 @@ func TestMathEngineBase_quantizedGEMV(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, done)
 		assert.Equal(t, "gemv_batched_bf16_kernel", d2.recorded()[0].name)
+	})
+
+	t.Run("fp32 takes the dense path too, so that a program recorded with it allocates nothing", func(t *testing.T) {
+		for m, want := range map[int][]string{1: {"gemv_f32_kernel"}, 4: {"gemv_batched_f32_kernel"}, 18: slices.Repeat([]string{"gemv_f32_kernel"}, 18)} {
+			d := newRecDriver(t)
+			e := engineWith(t, d, "gemv_f32_kernel", "gemv_batched_f32_kernel")
+			p := allocBufs(t, d, 3)
+			before := d.allocs
+			require.NoError(t, e.QuantizedMatMul(backend.DriverContext{Driver: d}, p[0], p[1], p[2], m, n, 37, false, false, backend.QUANT_FP_32))
+			var got []string
+			for _, l := range d.recorded() {
+				got = append(got, l.name)
+			}
+			assert.Equal(t, want, got)
+			assert.Equal(t, before, d.allocs)
+		}
 	})
 
 	t.Run("fp16 small batch uses the batched kernel with one warp per row and the batch in the arguments", func(t *testing.T) {
@@ -2678,5 +2695,20 @@ func TestMathEngineBase_getKernel(t *testing.T) {
 
 	t.Run("returns nil for a name the module does not carry", func(t *testing.T) {
 		assert.Nil(t, e.getKernel("missing_kernel"))
+	})
+}
+
+func TestDenseGEMV(t *testing.T) {
+	t.Run("every unquantised format has both kernels", func(t *testing.T) {
+		for _, q := range []backend.QuantType{backend.QUANT_FP_32, backend.QUANT_FP_16, backend.QUANT_BF_16} {
+			single, batched, ok := denseGEMV(q)
+			assert.True(t, ok)
+			assert.NotEmpty(t, single)
+			assert.NotEmpty(t, batched)
+		}
+	})
+	t.Run("a quantised one has none", func(t *testing.T) {
+		_, _, ok := denseGEMV(backend.QUANT_Q_8_0)
+		assert.False(t, ok)
 	})
 }

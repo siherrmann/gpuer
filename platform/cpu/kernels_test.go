@@ -472,3 +472,9 @@ func TestDriver_TreeAttention(t *testing.T) {
 		assert.True(t, NewDriver().TreeAttention())
 	})
 }
+
+func TestDriver_MoECaps(t *testing.T) {
+	t.Run("has every expert kernel", func(t *testing.T) {
+		assert.Equal(t, backend.MoEAllCaps(), backend.MoECapsOf(NewDriver()))
+	})
+}

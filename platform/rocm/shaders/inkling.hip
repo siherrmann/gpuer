@@ -6,16 +6,6 @@
 #define MG_INKLING_MAX_STATES 8
 #define MG_INKLING_MAX_QUERIES 4
 
-// Sum of val across one 32-lane group via shuffle-xor; every lane of the group receives the total.
-// val: per-lane partial value.
-// Helper for one 32-lane group (width 32 on wave32 and wave64 parts), no launch geometry.
-__device__ __forceinline__ float mg_inkling_group_sum(float val) {
-    for (int off = 16; off > 0; off >>= 1) {
-        val += __shfl_xor(val, off, 32);
-    }
-    return val;
-}
-
 // Log-scaled position factor of the full-attention layers: 1 + alpha * log(max(1, (pos + 1) / floor)).
 // pos: token position; alpha: slope; floor: positions up to floor - 1 keep factor 1.
 // Per-thread helper, no launch geometry.
@@ -153,7 +143,7 @@ __device__ __forceinline__ void mg_inkling_row_clip_op(
                 ss += v[i] * v[i];
             }
         }
-        ss = mg_inkling_group_sum(ss);
+        ss = mg_sum32(ss);
         float k = (flags & 4u) ? rsqrtf(ss / (float)width + t) : t / fmaxf(sqrtf(ss), t);
         if (flags & 2u) k *= mg_inkling_tau(seqPos[r / heads], alpha, floor);
         float* o = out + (size_t)r * width;

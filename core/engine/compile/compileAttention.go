@@ -97,12 +97,40 @@ func compileRoPE(ops []program.VMMicroOp, i int, bufs PlannedBuffers, pool *cons
 	if h, ok := driver.(interface{ WideBatchGrid() int }); ok && h.WideBatchGrid() > 1 {
 		ropeGridY = uint32(h.WideBatchGrid())
 	}
+	if mode == uint32(program.RO_PE_LEADING) {
+		return compileRoPELeading(op, i, bufs, pool, [3]uint32{(totalThreads + 127) / 128, ropeGridY, 1}, rotDim)
+	}
 	return []plannedCmd{{
 		kernel: backend.KERNEL_ROPE_PAIRWISE,
 		grid:   [3]uint32{(totalThreads + 127) / 128, ropeGridY, 1}, tg: [3]uint32{128, 1, 1},
 		bufArgs:         []backend.DevicePtr{actF(bufs, op.OutOffset, qElems), actF(bufs, op.InAOffset, kElems), bufs.State},
 		constOffsets:    []int64{pool.add(nHeads), pool.add(nKVHeads), pool.add(headDim), pool.add(op.ScalarParam1), pool.add(float32(rotDim)), pool.add(modeArg)},
 		trailingBufArgs: []backend.DevicePtr{bufs.SeqPos},
+		barrierAfter:    true,
+	}}, 1, nil
+}
+
+// compileRoPELeading lowers an OP_RO_PE_ROTATE of mode RO_PE_LEADING to one rope_leading_kernel dispatch over grid. The
+// trailing buffer holds the positions the rotation reads: the rows' own (SeqPos), or the three-axis ones when the op
+// deals its frequencies out to axes (RoPEConfig.AxisPairs).
+func compileRoPELeading(op program.VMMicroOp, i int, bufs PlannedBuffers, pool *constPool, grid [3]uint32, rotDim uint32) ([]plannedCmd, int, error) {
+	pairsH, pairsW, axisRows := op.Pad[0], op.Pad[1], op.Pad[2]
+	positions := bufs.SeqPos
+	if axisRows > 0 {
+		if positions = bufs.MRoPEPositions; positions == nil {
+			return nil, 0, fmt.Errorf("CompileProgram: OP_RO_PE_ROTATE at index %d rotates by three-axis positions and needs bufs.MRoPEPositions", i)
+		}
+	}
+	nHeads, nKVHeads, headDim := uint32(op.DimN), uint32(op.DimM), uint32(op.DimK)
+	return []plannedCmd{{
+		kernel: backend.KERNEL_ROPE_LEADING,
+		grid:   grid, tg: [3]uint32{128, 1, 1},
+		bufArgs: []backend.DevicePtr{actF(bufs, op.OutOffset, int32(nHeads*headDim)), actF(bufs, op.InAOffset, int32(nKVHeads*headDim)), bufs.State},
+		constOffsets: []int64{
+			pool.add(nHeads), pool.add(nKVHeads), pool.add(headDim), pool.add(rotDim), pool.add(op.ScalarParam1),
+			pool.add(boolU32(op.Flags&program.RO_PE_BATCHED_DECODE_BIT != 0)), pool.add(axisRows), pool.add(pairsH), pool.add(pairsW),
+		},
+		trailingBufArgs: []backend.DevicePtr{positions},
 		barrierAfter:    true,
 	}}, 1, nil
 }

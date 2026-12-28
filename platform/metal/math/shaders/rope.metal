@@ -427,6 +427,49 @@ kernel void rope_pairwise_kernel(
     }
 }
 
+// RoPE inside the leading rotary dims of every head: dim i pairs with dim i + rotDim/2, dims from rotDim on stay (neox mode of rope_pairwise pairs i with i + headDim/2 whatever rotDim is).
+// q: [rows, numHeads, headDim] f32 read/write; k: [rows, numKVHeads, headDim] f32 read/write or null; state: state block, [0] = token position, [3] = active rows; numHeads, numKVHeads, headDim, rotDim (even), theta: shape and frequency base; batchedDecode: 1 = positions[row], 0 = token position + row; axisStride: 0, or the entries between the T, H and W positions of a row, which positions then holds; pairsH, pairsW: as mg_rope_axis; positions: i32 read or null, negative = padding row, left alone.
+// Launch: 1D grid-stride over numHeads * rotDim / 2 pairs; every thread loops over the rows.
+kernel void rope_leading_kernel(
+    device float* q [[buffer(0)]],
+    device float* k [[buffer(1)]],
+    device const uint32_t* state [[buffer(2)]],
+    constant uint32_t& numHeads [[buffer(3)]],
+    constant uint32_t& numKVHeads [[buffer(4)]],
+    constant uint32_t& headDim [[buffer(5)]],
+    constant uint32_t& rotDim [[buffer(6)]],
+    constant float& theta [[buffer(7)]],
+    constant uint32_t& batchedDecode [[buffer(8)]],
+    constant uint32_t& axisStride [[buffer(9)]],
+    constant uint32_t& pairsH [[buffer(10)]],
+    constant uint32_t& pairsW [[buffer(11)]],
+    device const int* positions [[buffer(12)]],
+    uint threadId [[thread_position_in_grid]],
+    uint threadsPerGrid [[threads_per_grid]]
+) {
+    const uint half_ = rotDim / 2u, rows = max(state[3], 1u);
+    const bool own = positions != nullptr && (axisStride > 0u || batchedDecode != 0u);
+    for (uint id = threadId; id < numHeads * half_; id += threadsPerGrid) {
+        const uint head = id / half_, i = id % half_, axis = mg_rope_axis(i, pairsH, pairsW);
+        const float denom = pow(theta, (float)(2u * i) / (float)rotDim);
+        for (uint row = 0; row < rows; ++row) {
+            if (own && positions[row] < 0) continue;
+            const int pos = own ? positions[axis * axisStride + row] : (int)state[0] + (batchedDecode != 0u ? 0 : (int)row);
+            const float ang = (float)pos / denom, c = cos(ang), s = sin(ang);
+            device float* qh = q + ((size_t)row * numHeads + head) * headDim + i;
+            const float q0 = qh[0], q1 = qh[half_];
+            qh[0]     = q0 * c - q1 * s;
+            qh[half_] = q0 * s + q1 * c;
+            if (k != nullptr && head < numKVHeads) {
+                device float* kh = k + ((size_t)row * numKVHeads + head) * headDim + i;
+                const float k0 = kh[0], k1 = kh[half_];
+                kh[0]     = k0 * c - k1 * s;
+                kh[half_] = k0 * s + k1 * c;
+            }
+        }
+    }
+}
+
 // Neox RoPE for one decode token with the rotated k written straight into the KV cache (eager launch).
 // q: [numHeads, headDim] f32 read/write; k: [numKVHeads, headDim] f32 source; kCache: [numKVHeads, maxSeqLen, headDim] f32 write; state: state block, [0] = token position, [1] = cache length; numHeads, numKVHeads, headDim: shape; theta: frequency base; rotDim: rotated dims per head; windowSize: ring length (0 = linear); circular: nonzero = ring mode.
 // Launch: 1D grid-stride over numHeads * rotDim / 2 pairs.
@@ -627,6 +670,32 @@ kernel void vision_rope2d_kernel(
     uint id [[thread_position_in_grid]]
 ) {
     mg_vision_rope2d_op(q, k, hPos, wPos, (int)seqLen, (int)nHeads, (int)headDim, theta, id);
+}
+
+// Axial 2D RoPE of the Pixtral towers: neighbouring dims (2t, 2t+1) are a pair, the first half of the head turns with the row, the second with the column. The frequencies theta^(-2t'/headDim) are dealt out in turn: even t' to the rows, odd t' to the columns (vision_rope2d gives both axes the same ones).
+// x: [rows, heads, headDim] f32 read/write; hPos, wPos: [rows] i32 read; rows, heads, headDim: shape, headDim a multiple of 4; theta: frequency base.
+// Launch: 1D, at least rows*heads*headDim/2 threads.
+kernel void rope_axial_kernel(
+    device float* x [[buffer(0)]],
+    device const int32_t* hPos [[buffer(1)]],
+    device const int32_t* wPos [[buffer(2)]],
+    constant int32_t& rows [[buffer(3)]],
+    constant int32_t& heads [[buffer(4)]],
+    constant int32_t& headDim [[buffer(5)]],
+    constant float& theta [[buffer(6)]],
+    uint id [[thread_position_in_grid]]
+) {
+    const uint pairs = (uint)headDim / 2u, quarter = pairs / 2u, perRow = (uint)heads * pairs;
+    if (id >= (uint)rows * perRow) return;
+    const uint t = id % pairs, row = id / perRow;
+    const bool column = t >= quarter;
+    const uint f = column ? 2u * (t - quarter) + 1u : 2u * t;
+    const float ang = (float)(column ? wPos[row] : hPos[row]) / pow(theta, (float)(2u * f) / (float)headDim);
+    const float c = cos(ang), s = sin(ang);
+    const size_t at = 2 * (size_t)id;
+    const float a = x[at], b = x[at + 1];
+    x[at]     = a * c - b * s;
+    x[at + 1] = a * s + b * c;
 }
 
 // Qwen2-VL multimodal RoPE for a prefill batch: pair i takes its position from axis T, H or W by section (sec0, sec1, rest), frequency theta^(-2i/headDim); mode 1 pairs (i, i+headDim/2), else (2i, 2i+1). Must use the same pairing as the model's plain RoPE.

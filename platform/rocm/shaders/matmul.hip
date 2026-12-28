@@ -1133,21 +1133,6 @@ __device__ __forceinline__ float4 mg_kv_ld4(const mg_attn_blk_q8_0* base, size_t
 // Per-thread helper, no launch geometry.
 __device__ __forceinline__ float4 mg_kv_ld4(const mg_attn_blk_q4_1* base, size_t idx) { return mg_attn_dequant4(base + (idx >> 5), (int)(idx & 31)); }
 
-// Offsets a KV plane pointer by a float count, in units of the element type (overloaded per element type).
-// p: KV plane base; floats: offset in floats (a multiple of 32 for block types).
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ const float* mg_kv_at(const float* p, size_t floats) { return p + floats; }
-
-// q8_0 overload of mg_kv_at: advances by floats / 32 blocks.
-// p: q8_0 KV plane base; floats: offset in floats, a multiple of 32.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ const mg_attn_blk_q8_0* mg_kv_at(const mg_attn_blk_q8_0* p, size_t floats) { return p + (floats >> 5); }
-
-// q4_1 overload of mg_kv_at: advances by floats / 32 blocks.
-// p: q4_1 KV plane base; floats: offset in floats, a multiple of 32.
-// Per-thread helper, no launch geometry.
-__device__ __forceinline__ const mg_attn_blk_q4_1* mg_kv_at(const mg_attn_blk_q4_1* p, size_t floats) { return p + (floats >> 5); }
-
 // Flash attention core on WMMA for one wave: 16*RT query rows of one head, keys 16 at a time, online softmax, fp32 output accumulator.
 // qTile: query rows (row r at qTile + r*qRowStride, hd floats) read; kBase, vBase: key/value planes (slot s at base + s*kStride) read; outTile: output rows at outRowStride write; nRows: valid rows; rowPos: per-row positions or null; P: mask/window/softcap/ring parameters; sQ, sV: shared f16 tiles.
 // Launch: called by a 32-thread block; NT = V tiles in LDS, RT = row tiles per wave, KT = f32 or quantised KV block type.

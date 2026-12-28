@@ -733,6 +733,20 @@ func TestEmbedRow(t *testing.T) {
 		assertClose(t, "short", short, ref[:40], 1e-5, 1e-6)
 	})
 
+	t.Run("q4_1 row with scale", func(t *testing.T) {
+		table := make([]byte, 40)
+		table[21], table[23], table[24] = 0x38, 0x3c, 0x21 // row 1: scale 0.5, minimum 1, weights 1 and 2 in the first byte
+		want := make([]float32, 32)
+		for i := range want {
+			want[i] = 2
+		}
+		want[0], want[16] = 3, 4
+		full, short := make([]float32, 32), make([]float32, 20)
+		require.True(t, embedRow(table, 1, 32, backend.QUANT_Q_4_1, full, 2))
+		require.True(t, embedRow(table, 1, 32, backend.QUANT_Q_4_1, short, 2))
+		assert.Equal(t, want, full)
+		assert.Equal(t, want[:20], short)
+	})
 }
 
 func TestTableBytes(t *testing.T) {

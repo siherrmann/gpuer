@@ -189,12 +189,21 @@ const (
 	// QUANT_MOE_TIER: routed experts in tiered units (backend.MoETierUnit), each matrix t3_2 or p5_1 as the unit's
 	// header says. Only OP_MOE_GATE_UP and OP_MOE_DOWN take it.
 	QUANT_MOE_TIER VMQuantType = 10 // tiered expert units (t3_2 and p5_1)
+	// QUANT_P_5_1, QUANT_FP_8_B and QUANT_MX_FP_4 are formats of plain expert units (backend.MoEFormats); only the expert ops
+	// take them.
+	QUANT_P_5_1   VMQuantType = 11 // five-level blocks
+	QUANT_FP_8_B  VMQuantType = 12 // block-scaled FP8
+	QUANT_MX_FP_4 VMQuantType = 13 // block-scaled 4-bit floats
 	// RoPEInterleaved pairs adjacent dimensions (x_2i, x_2i+1). Used in LLaMA 1/2/3, Mistral, Mixtral, Qwen 1/2, DeepSeek V2/V3.
 	RO_PE_INTERLEAVED RoPEMode = 0 // pairs the neighbouring elements of a head (GPT-NeoX off)
 	// RoPENeoX splits vector into halves [0..d/2-1] and [d/2..d-1] pairing (x_i, x_{i+d/2}). Used in Gemma 1/2/4, GPT-NeoX, StableLM, StarCoder, ChatGLM.
 	RO_PE_NEO_X RoPEMode = 1 // pairs an element with the one half a head away
 	// RoPE2DSpatial splits head into 2D spatial grid coordinates (y, x). Used in Vision & Diffusion models (Qwen2-VL, InternVL, Pixtral, FLUX.1, SD3).
 	RO_PE_2_D_SPATIAL RoPEMode = 2 // two spatial axes, each over half of the head
+	// RoPELeading rotates the first RotaryDim dims of a head as if they were a head of their own: it pairs (x_i, x_{i+RotaryDim/2}),
+	// where RoPENeoX pairs (x_i, x_{i+d/2}) whatever RotaryDim is. Partial rotary of the Qwen 3.5 and 4 families; both are the
+	// same rotation when RotaryDim is the whole head.
+	RO_PE_LEADING RoPEMode = 3 // pairs an element with the one half of the rotated dims away
 )
 
 // ==============================================================================
@@ -237,6 +246,13 @@ type RoPEConfig struct {
 	// (state tokenPos), not M consecutive positions of one sequence. Mutually
 	// exclusive with FuseKCache (batched decode uses a separate KVStore).
 	BatchedDecode bool
+
+	// AxisPairs (RoPELeading only): non-zero rotates by three-axis positions (T, H, W) from PlannedBuffers.MRoPEPositions
+	// (QSAGroupKey: MRoPEBlockPositions) instead of the one position of a row: the frequencies of the T and the H axis, W has the rest of RotaryDim/2. The
+	// axes take turns over the frequencies (T H W T H W ...) until H and W have theirs; MRoPE deals them out in contiguous
+	// sections instead. AxisRows is the row count of the dispatch, the length of one axis in the position buffer.
+	AxisPairs [2]int
+	AxisRows  int
 }
 
 // ==============================================================================
