@@ -320,7 +320,7 @@ func (e *MathEngineBase) gemmTiledFallback(tiled, axpby backend.Function, transA
 	if err != nil {
 		return err
 	}
-	defer e.Driver.Free(tmp)
+	defer func() { _ = e.Driver.Free(tmp) }()
 	if err := e.dispatch2D(ctx, tiled, m, n, A, B, tmp, intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](k), ta, tb, intconv.To[int32](lda), intconv.To[int32](ldb), intconv.To[int32](n)); err != nil {
 		return err
 	}

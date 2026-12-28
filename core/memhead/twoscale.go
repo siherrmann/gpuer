@@ -456,7 +456,7 @@ func (h *TwoScale) Write(ctx backend.DriverContext, b backend.MemHeadBatch, tag 
 	if err != nil {
 		return err
 	}
-	defer h.drv.Free(unit)
+	defer func() { _ = h.drv.Free(unit) }()
 	if err := h.unitCentred(ctx, b.Keys, unit, b.N, nil); err != nil {
 		return err
 	}
@@ -577,7 +577,7 @@ func (h *TwoScale) coarse(ctx backend.DriverContext, lo, hi int, sign float32) e
 	if err != nil {
 		return err
 	}
-	defer h.drv.Free(phi)
+	defer func() { _ = h.drv.Free(phi) }()
 	for c := lo; c < hi; c += ch {
 		r := min(ch, hi-c)
 		if err := h.phi(ctx, h.view(h.keys, c*h.d, r*h.d), phi, r); err != nil {

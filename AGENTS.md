@@ -131,6 +131,7 @@ interface change; never edit a file under `mocks/` by hand.
 ## Before finishing
 
 ```bash
-make check         # gofmt, vet (also GOOS=linux and GOOS=windows), go test ./...
+make check         # gofmt, vet (also GOOS=linux and GOOS=windows), golangci-lint, go test ./...
+make vuln          # after a change of go.mod: no known vulnerability is reached
 make test-shaders  # kernel correctness on the real GPU of this machine
 ```

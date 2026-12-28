@@ -6,14 +6,18 @@ on:
   pull_request:
     branches:
       - main
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # the report is pushed to the wiki
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
       - name: Build
@@ -31,7 +35,7 @@ jobs:
         # statements, without reflecting anything hand-written.
         run: grep -v '/mocks/' coverage.out > coverage.out.tmp && mv coverage.out.tmp coverage.out
       - name: Update coverage report
-        uses: ncruces/go-coverage-report@v0
+        uses: ncruces/go-coverage-report@69fd9ab687d384cc6c78c31967e204abdfa21271 # v0.3.3
         with:
           coverage-file: coverage.out
           report: true

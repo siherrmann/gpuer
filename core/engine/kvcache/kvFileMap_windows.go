@@ -21,7 +21,7 @@ func mapShared(f *os.File, size int64) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("CreateFileMapping: %w", err)
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	addr, err := windows.MapViewOfFile(h, windows.FILE_MAP_WRITE, 0, 0, intconv.To[uintptr](size))
 	if err != nil {
 		return nil, fmt.Errorf("MapViewOfFile: %w", err)

@@ -1,6 +1,7 @@
 package chunkstore
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -55,7 +56,7 @@ func TestStore_writeJob(t *testing.T) {
 				defer wg.Done()
 				for i := 0; i < 20; i++ {
 					pm := s.LookupPrefix(m, base, 1023)
-					h, err := s.Load(nil, m, pm.Hits, NewRegionBuffer(g), 0, LoadOpts{})
+					h, err := s.Load(context.Background(), m, pm.Hits, NewRegionBuffer(g), 0, LoadOpts{})
 					if err != nil {
 						errc <- err
 						return

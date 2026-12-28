@@ -1650,7 +1650,7 @@ func TestFlashPrefillWMMA(t *testing.T) {
 					}
 					maxd = math.Max(maxd, dd)
 				}
-				t.Log(fmt.Sprintf("rms %.3g maxdiff %.3g bad %d/%d", rms, maxd, bad, len(want)))
+				t.Logf("rms %.3g maxdiff %.3g bad %d/%d", rms, maxd, bad, len(want))
 				require.Zero(t, bad)
 			})
 		}

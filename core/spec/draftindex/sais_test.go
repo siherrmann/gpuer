@@ -46,9 +46,7 @@ func fibonacciWord(n int) []uint32 {
 	for len(w) < n {
 		w = append(w, 1)
 		prev := append([]uint32(nil), w...)
-		for _, v := range prev[:len(prev)/2] {
-			w = append(w, v)
-		}
+		w = append(w, prev[:len(prev)/2]...)
 	}
 	return w
 }

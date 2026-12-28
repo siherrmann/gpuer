@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -135,22 +134,11 @@ func TestDepguardSources(t *testing.T) {
 	}
 }
 
-func goTool() string {
-	if p, err := exec.LookPath("go"); err == nil {
-		return p
-	}
-	exe := "go"
-	if runtime.GOOS == "windows" {
-		exe = "go.exe"
-	}
-	return filepath.Join(runtime.GOROOT(), "bin", exe)
-}
-
 func TestDepguardGoList(t *testing.T) {
 	root := moduleRoot(t)
 	for _, goos := range []string{"linux", "windows", "darwin"} {
 		t.Run(goos, func(t *testing.T) {
-			cmd := exec.Command(goTool(), "list", "-e", "-deps", "-test", "-buildvcs=false",
+			cmd := exec.Command("go", "list", "-e", "-deps", "-test", "-buildvcs=false",
 				"-f", "{{.ImportPath}}", "./...")
 			cmd.Dir = root
 			cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0")

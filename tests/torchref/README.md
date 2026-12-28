@@ -30,6 +30,14 @@ exact versions; `requirements-extract.lock.txt` is the full freeze) and skip oth
   MLP, span hidden; live end-to-end vs Python; each on the cpu platform and on ROCm when present), `gold_extract_test.go` (fixture, Run and
   ExtractMany) and `parity250_test.go` (250 atoms vs the Python dump and the W26 Go results, throughput).
 
+## The image
+
+`requirements.in` names the direct packages, `requirements.txt` is the resolved list with the hash of every file and the
+only thing the `Dockerfile` installs (`--require-hashes`); the base image is pinned by digest. After a change of
+`requirements.in` regenerate the list with the command in the first lines of `requirements.txt`, run in a
+`python:3.13-slim` container with `uv`. `requirements-extract.txt` and its lock are not part of the image; `osv-scanner.toml`
+says why their known vulnerabilities are accepted.
+
 ## Protocol
 
 `protocol.py`: tensors cross as little-endian float32 `.bin` files plus a JSON manifest (`in.json` / `out.json`).

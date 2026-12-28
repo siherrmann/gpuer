@@ -178,8 +178,7 @@ type Report struct {
 func Eval(l Layout, w *Workload, pageBytes int, fracs []float64, mk func(cap int) Cache) Report {
 	nq := w.Q()
 	cnt := make([]int, nq)
-	var seq [][]int32
-	seq = make([][]int32, nq)
+	seq := make([][]int32, nq)
 	var amp, ampN float64
 	for q := 0; q < nq; q++ {
 		var ps []int32

@@ -161,8 +161,6 @@ func (r *Rec) Err() error { return r.err }
 func (r *Rec) Len() int { return len(r.ops) }
 
 var (
-	slotType      = reflect.TypeOf(Slot(0))
-	slotsType     = reflect.TypeOf([]Slot(nil))
 	devicePtrType = reflect.TypeOf((*DevicePtr)(nil)).Elem()
 	devPtrsType   = reflect.TypeOf([]DevicePtr(nil))
 	ctxType       = reflect.TypeOf(DriverContext{})
@@ -414,17 +412,15 @@ func (a *Arena) Free() {
 
 // Program is a compiled, replayable op list.
 type Program struct {
-	name   string
-	eng    MathEngine
-	ctx    DriverContext
-	ops    []recOp
-	ptrs   []DevicePtr // per slot
-	used   []DevicePtr // declared with Rec.Use: resident, not a slot
-	own    []DevicePtr // program-owned buffers to free
-	graph  CapturedGraph
-	nOps   int
-	mu     sync.Mutex
-	params Slot
+	eng   MathEngine
+	ctx   DriverContext
+	ops   []recOp
+	ptrs  []DevicePtr // per slot
+	used  []DevicePtr // declared with Rec.Use: resident, not a slot
+	own   []DevicePtr // program-owned buffers to free
+	graph CapturedGraph
+	nOps  int
+	mu    sync.Mutex
 }
 
 // Build allocates the program's own buffers, binds every slot, and compiles the op list with the platform: a captured

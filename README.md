@@ -3,6 +3,11 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/siherrmann/gpuer.svg)](https://pkg.go.dev/github.com/siherrmann/gpuer)
 [![Go Coverage](https://github.com/siherrmann/gpuer/wiki/coverage.svg)](https://raw.githack.com/wiki/siherrmann/gpuer/coverage.html)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/siherrmann/gpuer/blob/main/LICENSE)
+[![Lint](https://img.shields.io/github/actions/workflow/status/siherrmann/gpuer/lint.yml?branch=main&label=Lint)](https://github.com/siherrmann/gpuer/actions/workflows/lint.yml)
+[![CodeQL](https://img.shields.io/github/actions/workflow/status/siherrmann/gpuer/codeql.yml?branch=main&label=CodeQL)](https://github.com/siherrmann/gpuer/actions/workflows/codeql.yml)
+[![Gosec](https://img.shields.io/github/actions/workflow/status/siherrmann/gpuer/gosec.yml?branch=main&label=Gosec)](https://github.com/siherrmann/gpuer/actions/workflows/gosec.yml)
+[![Security Policy](https://img.shields.io/badge/Security-Policy-blue.svg)](SECURITY.md)
+[![Dependabot](https://img.shields.io/badge/Dependabot-enabled-blue.svg?logo=dependabot)](.github/dependabot.yml)
 
 
 <p align="center"><img src=".github/assets/gpuer.svg" alt="gpuer" width="320"></p>
@@ -100,7 +105,9 @@ without any of them it is the CPU backend, which always works.
 Make targets:
 
 ```shell
-make check          # gofmt, vet (also GOOS=linux and GOOS=windows), go test ./...
+make check          # gofmt, vet (also GOOS=linux and GOOS=windows), golangci-lint, go test ./...
+make lint           # golangci-lint with .golangci.yml
+make vuln           # known vulnerabilities the code reaches
 make test           # the suite that needs no GPU, exactly what CI measures
 make test-shaders   # kernel correctness on the real GPU of this machine
 make bench          # the benchmarks of tests/bench
@@ -110,7 +117,9 @@ make example        # runs the getting-started program
 ```
 
 The rules every change is held to are in [AGENTS.md](AGENTS.md); the device-code
-conventions in [platform/CONVENTIONS.md](platform/CONVENTIONS.md).
+conventions in [platform/CONVENTIONS.md](platform/CONVENTIONS.md). `prek install`
+turns on the checks of `.pre-commit-config.yaml` before every commit. A
+vulnerability is reported as [SECURITY.md](SECURITY.md) says.
 
 ---
 

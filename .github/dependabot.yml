@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  # The reference image of the tests: its base image and the hashed list requirements.txt.
+  - package-ecosystem: docker
+    directory: /tests/torchref
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /tests/torchref
+    schedule:
+      interval: weekly

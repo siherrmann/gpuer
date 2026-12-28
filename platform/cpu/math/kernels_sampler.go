@@ -324,7 +324,6 @@ func samplerSeq(s *smpScratch, seq int, topV []float32, topI []int32, mt, tree, 
 				bonus = s.sid[0]
 			default:
 				target := SamplerUniform(seed, key, pos, draw) * tot
-				draw++
 				var cum float32
 				last := s.sid[0]
 				found := false

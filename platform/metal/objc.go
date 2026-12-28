@@ -14,9 +14,7 @@ import (
 var (
 	libobjc  uintptr
 	libMetal uintptr
-	libMPS   uintptr
 
-	objcLoaded                    bool
 	objcOnce                      sync.Once
 	objcErr                       error
 	libSystem                     uintptr
@@ -170,9 +168,9 @@ func LoadMetalSymbols() error {
 			}
 		}
 
-		libMPS, err = purego.Dlopen("/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		_, err = purego.Dlopen("/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		if err != nil {
-			libMPS, _ = purego.Dlopen("MetalPerformanceShaders", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+			_, _ = purego.Dlopen("MetalPerformanceShaders", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		}
 
 		purego.RegisterLibFunc(&objc_getClass, libobjc, "objc_getClass")
@@ -260,7 +258,6 @@ func LoadMetalSymbols() error {
 		selSetBarrier = GetSel("setBarrier")
 		selSetICBThreadgroupMemory = GetSel("setThreadgroupMemoryLength:atIndex:")
 
-		objcLoaded = true
 	})
 
 	return objcErr

@@ -1,4 +1,4 @@
-.PHONY: build test test-shaders test-bench bench cover cover-html lint fmt vet tidy example fuzz check clean
+.PHONY: build test test-shaders test-bench bench cover cover-html lint vuln fmt vet tidy example fuzz check clean
 
 # Mirrors .github/workflows/coverage.yml's "go build -v ./..." step.
 build:
@@ -44,14 +44,13 @@ cover:
 cover-html: cover
 	go tool cover -html=coverage.out -o coverage.html
 
-# go vet always; gosec only if installed locally (CI runs it unconditionally
-# via securego/gosec@master in .github/workflows/gosec.yml).
-lint: vet
-	@if command -v gosec >/dev/null 2>&1; then \
-		gosec ./...; \
-	else \
-		echo "gosec not installed locally -- skipping (CI runs it on every push)"; \
-	fi
+# golangci-lint with .golangci.yml; go run pins the version, so nothing has to be installed.
+lint:
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
+
+# Known vulnerabilities of the dependencies and the Go version that the code reaches.
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 # go vet for this machine and for the other two systems the *_linux.go,
 # *_windows.go and *_other.go files are written for.
@@ -73,7 +72,7 @@ fuzz:
 # runs on its own.
 check:
 	test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
-	$(MAKE) vet test
+	$(MAKE) vet lint test
 
 fmt:
 	gofmt -l .

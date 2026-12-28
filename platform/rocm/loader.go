@@ -224,7 +224,7 @@ func LoadSymbols() error {
 		purego.RegisterLibFunc(&HipDeviceGetAttribute, libHip, "hipDeviceGetAttribute")
 
 		func() {
-			defer func() { recover() }()
+			defer func() { _ = recover() }()
 			purego.RegisterLibFunc(&HipStreamBeginCapture, libHip, "hipStreamBeginCapture")
 			purego.RegisterLibFunc(&HipStreamEndCapture, libHip, "hipStreamEndCapture")
 			purego.RegisterLibFunc(&HipGraphInstantiate, libHip, "hipGraphInstantiate")
@@ -235,7 +235,7 @@ func LoadSymbols() error {
 			purego.RegisterLibFunc(&HipGraphGetNodes, libHip, "hipGraphGetNodes")
 		}()
 		func() {
-			defer func() { recover() }()
+			defer func() { _ = recover() }()
 			purego.RegisterLibFunc(&HipHostMalloc, libHip, "hipHostMalloc")
 			purego.RegisterLibFunc(&HipHostFree, libHip, "hipHostFree")
 		}()

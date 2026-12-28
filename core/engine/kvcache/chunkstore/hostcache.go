@@ -2,7 +2,6 @@ package chunkstore
 
 import (
 	"sync"
-	"sync/atomic"
 )
 
 // bufPool recycles the large host buffers layer blocks are read into, so a
@@ -67,7 +66,6 @@ type hostCache struct {
 	perKey map[ChunkKey]int
 	pinKey map[ChunkKey]bool
 	tick   uint64
-	n      atomic.Int64
 }
 
 func newHostCache(budget int64) *hostCache {

@@ -61,7 +61,7 @@ func TestStore_Load(t *testing.T) {
 	t.Run("a nil context is the background one", func(t *testing.T) {
 		s, m, toks, _ := linStore(t, QuantFP32, 2, 512)
 		pm := s.LookupPrefix(m, toks, len(toks)-1)
-		h, err := s.Load(nil, m, pm.Hits, NewRegionBuffer(m.Geom), 0, LoadOpts{})
+		h, err := s.Load(nil, m, pm.Hits, NewRegionBuffer(m.Geom), 0, LoadOpts{}) //nolint:staticcheck // SA1012: the nil context is the case
 		require.NoError(t, err)
 		assert.NoError(t, h.Wait())
 	})

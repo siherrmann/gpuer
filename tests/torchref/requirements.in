@@ -1,0 +1,7 @@
+# The direct packages of the reference image. requirements.txt is the resolved list with the hash of every file, which
+# the Dockerfile installs; regenerate it with the command in its first lines after changing a version here.
+--index-url https://pypi.org/simple
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0+cpu
+numpy==2.6.0
+transformers==5.27.1

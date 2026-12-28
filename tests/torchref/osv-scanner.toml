@@ -1,0 +1,24 @@
+# Accepted findings of the lists nothing installs: requirements-extract.txt (the optional GLiNER / GLiREL stack) and
+# requirements-extract.lock.txt (the record of the environment its fixtures were made in). requirements.txt, which the
+# image installs, has no such package version and is scanned in full.
+
+[[PackageOverrides]]
+name = "transformers"
+version = "4.57.1"
+ecosystem = "PyPI"
+ignore = true
+reason = "Not installed. glirel 1.2.1 does not work with transformers 5; the scripts read only the local checkpoints."
+
+[[PackageOverrides]]
+name = "filelock"
+version = "4.2.4"
+ecosystem = "PyPI"
+ignore = true
+reason = "Not installed. Record of the environment the fixtures were made in."
+
+[[PackageOverrides]]
+name = "setuptools"
+version = "78.1.0"
+ecosystem = "PyPI"
+ignore = true
+reason = "Not installed. Record of the environment the fixtures were made in."

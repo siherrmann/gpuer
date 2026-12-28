@@ -196,9 +196,7 @@ func TestAttnSinkFixKernel(t *testing.T) {
 
 			wantP, wantLse := make([]float64, len(p)), make([]float64, len(lse))
 			copy(wantLse, lse)
-			for i := range p {
-				wantP[i] = p[i]
-			}
+			copy(wantP, p)
 			for hd := 0; hd < tc.nH; hd++ {
 				for ri := 0; ri < rows; ri++ {
 					i := tc.r0 + ri

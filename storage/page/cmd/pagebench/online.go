@@ -36,11 +36,6 @@ func online(n, pb, queries, dim int, seed int64) {
 	}
 	ppn := int(int64(pb) * int64(n) / tot)
 	batch := n / 16
-	type strat struct {
-		name string
-		lay  func(p int) page.Layout
-		cost string
-	}
 	// incremental strategies are advanced as the stream grows
 	ldg := page.NewOnline(g, s.Size, pb, 0.85, 1)
 	rep := page.NewOnline(g, s.Size, pb, 0.85, 1)

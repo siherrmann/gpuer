@@ -1,8 +1,8 @@
 # PyTorch reference image of tests/torchref: CPU torch, numpy and the transformers modules the RoPE references import.
 # torchref.go starts it once per test binary, mounts the run folders at /work and runs each script with python3.
-FROM python:3.11-slim
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu \
- && pip install --no-cache-dir numpy==2.1.3 transformers==4.57.1 tokenizers==0.22.2 huggingface_hub==0.36.2 safetensors==0.8.0
+FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt
 RUN useradd --create-home ref
 USER ref
 CMD ["sleep", "infinity"]

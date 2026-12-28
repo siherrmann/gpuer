@@ -1,7 +1,6 @@
 package shaders
 
 import (
-	"fmt"
 	"math"
 	"testing"
 	"unsafe"
@@ -150,7 +149,7 @@ func TestFlashDecodeBatchedMergeSink(t *testing.T) {
 					}
 					maxd = math.Max(maxd, dd)
 				}
-				t.Log(fmt.Sprintf("rms %.3g maxdiff %.3g bad %d/%d cmds %d", rms, maxd, bad, len(want), compiled.NumCommands))
+				t.Logf("rms %.3g maxdiff %.3g bad %d/%d cmds %d", rms, maxd, bad, len(want), compiled.NumCommands)
 				require.Zero(t, bad)
 			})
 		}

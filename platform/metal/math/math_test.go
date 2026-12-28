@@ -874,10 +874,6 @@ func TestMathEngine_getKernelPS(t *testing.T) {
 			t.Logf("✅ %s (M=%d): maxRel %.2e", name, M, maxRel)
 		}
 
-		groups := uint32(d.CoreCount())
-		if groups == 0 {
-			groups = 16
-		}
 		check("gemv_q8_0_kernel", 1,
 			[]any{uint32(inDim), uint32(outDim)},
 			[3]uint32{uint32(outDim+7) / 8, 1, 1}, [3]uint32{64, 1, 1})
@@ -947,10 +943,6 @@ func TestMathEngine_getKernelPS(t *testing.T) {
 		stream, _ := d.CreateStream()
 		defer d.DestroyStream(stream)
 		ctx := backend.DriverContext{Driver: d, Stream: stream}
-		groups := uint32(d.CoreCount())
-		if groups == 0 {
-			groups = 16
-		}
 
 		runShaped := func(name string, M int, args []any, grid, tg [3]uint32) {
 			ps := mathEng.getKernelPS(name)
@@ -1102,10 +1094,6 @@ func TestMathEngine_getKernelPS(t *testing.T) {
 		stream, _ := d.CreateStream()
 		defer d.DestroyStream(stream)
 		ctx := backend.DriverContext{Driver: d, Stream: stream}
-		groups := uint32(d.CoreCount())
-		if groups == 0 {
-			groups = 16
-		}
 
 		run := func(name string, M int, args []any, grid, tg [3]uint32) {
 			ps := mathEng.getKernelPS(name)

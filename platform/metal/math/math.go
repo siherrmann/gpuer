@@ -17,14 +17,6 @@ type descriptorKey struct {
 	rowBytes int
 }
 
-type matrixKey struct {
-	addr     uintptr
-	offset   uintptr
-	rows     int
-	cols     int
-	rowBytes int
-}
-
 type mpsKernelKey struct {
 	transA    bool
 	transB    bool
@@ -44,7 +36,6 @@ type MathEngine struct {
 	trainMu       sync.Mutex
 	kernels       map[string]uintptr
 	descriptors   map[descriptorKey]uintptr
-	matrices      map[matrixKey]uintptr
 	kernelsMPS    map[mpsKernelKey]uintptr
 	blockTableBuf backend.DevicePtr
 	zeroBiasCache map[int]backend.DevicePtr
@@ -59,8 +50,7 @@ type MathEngine struct {
 	topkRetired []backend.DevicePtr
 
 	// Integer/state fields at end
-	topkScratchN  int
-	blockTableCap int64
+	topkScratchN int
 }
 
 func (e *MathEngine) getZeroBias(channels int) backend.DevicePtr {
@@ -86,7 +76,6 @@ func NewMathEngine(driver *metal.Driver) (*MathEngine, error) {
 	eng := &MathEngine{
 		driver:      driver,
 		descriptors: make(map[descriptorKey]uintptr),
-		matrices:    make(map[matrixKey]uintptr),
 		kernelsMPS:  make(map[mpsKernelKey]uintptr),
 	}
 	if err := eng.initLoader(); err != nil {
@@ -250,18 +239,12 @@ func (e *MathEngine) Close() error {
 			e.loader.Release(ptr, rel)
 		}
 	}
-	for _, ptr := range e.matrices {
-		if ptr != 0 {
-			e.loader.Release(ptr, rel)
-		}
-	}
 	for _, ptr := range e.kernelsMPS {
 		if ptr != 0 {
 			e.loader.Release(ptr, rel)
 		}
 	}
 	e.descriptors = nil
-	e.matrices = nil
 	e.kernelsMPS = nil
 
 	if e.kernels != nil {

@@ -400,26 +400,21 @@ func TestMRoPERotate(t *testing.T) {
 		inK := harness.GenerateRandomFloats(51002, totalK, -2.0, 2.0)
 
 		pyScript := fmt.Sprintf(`
-from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import apply_multimodal_rotary_pos_emb
+from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLTextConfig
+from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLRotaryEmbedding, apply_rotary_pos_emb
 
 head_dim, n_heads, n_kv_heads, seq_len = %d, %d, %d, %d
-mrope_section = [%d, %d, %d]
-theta = %f
-
+rope = Qwen2_5_VLRotaryEmbedding(Qwen2_5_VLTextConfig(
+    hidden_size=head_dim * n_heads, num_attention_heads=n_heads, num_key_value_heads=n_kv_heads,
+    rope_parameters={"rope_type": "default", "mrope_section": [%d, %d, %d], "rope_theta": %f}))
 position_ids = torch.stack([t_pos.long(), h_pos.long(), w_pos.long()], dim=0).unsqueeze(1)  # (3,1,seq_len)
-inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float) / head_dim))
-inv_freq_expanded = inv_freq[None, None, :, None].float().expand(3, 1, -1, 1)
-position_ids_expanded = position_ids[:, :, None, :].float()
-freqs = (inv_freq_expanded.float() @ position_ids_expanded.float()).transpose(2, 3)
-emb = torch.cat((freqs, freqs), dim=-1)
-cos = emb.cos()
-sin = emb.sin()
+cos, sin = rope(q_in, position_ids)
 
 # q_in/k_in arrive token-major [seq,heads,dim] (this codebase's own layout);
-# apply_multimodal_rotary_pos_emb wants head-major [1,heads,seq,dim].
+# apply_rotary_pos_emb wants head-major [1,heads,seq,dim].
 q = q_in.view(seq_len, n_heads, head_dim).permute(1, 0, 2).unsqueeze(0).contiguous()
 k = k_in.view(seq_len, n_kv_heads, head_dim).permute(1, 0, 2).unsqueeze(0).contiguous()
-q_out, k_out = apply_multimodal_rotary_pos_emb(q, k, cos, sin, mrope_section, unsqueeze_dim=1)
+q_out, k_out = apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1)
 
 # back to token-major for comparison against the Go/Metal kernel's own layout.
 q_out = q_out.squeeze(0).permute(1, 0, 2).contiguous()
